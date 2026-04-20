@@ -6,7 +6,7 @@ import { BaseProvider, Provider, TransactionRequest } from '@ethersproject/provi
 import { BigNumber, Bytes, ethers, Event, Signer } from 'ethers'
 import { clearInterval } from 'timers'
 import { decodeRevertReason, getAccountAddress, getAccountInitCode } from '../test/testutils'
-import { fillAndSign, getUserOpHash, packUserOp } from '../test/UserOp'
+import { fillAndSign, fillUserOp, getUserOpHash, packUserOp } from '../test/UserOp'
 import { PackedUserOperation, UserOperation } from '../test/UserOperation'
 import {
   EntryPoint,
@@ -18,6 +18,7 @@ import {
 } from '../typechain'
 
 export type SendUserOp = (userOp: UserOperation) => Promise<TransactionResponse | undefined>
+export type UserOpMiddleware = (userOp: Partial<UserOperation>) => Promise<Partial<UserOperation>>
 
 export const debug = process.env.DEBUG != null
 
@@ -28,6 +29,36 @@ export const debug = process.env.DEBUG != null
  */
 export function rpcUserOpSender (provider: ethers.providers.JsonRpcProvider, entryPointAddress: string): SendUserOp {
   let chainId: number
+
+  const asHex = (val: any): string => {
+    if (typeof val === 'string' && val.startsWith('0x')) return val
+    return hexValue(val)
+  }
+
+  const toV07RpcUserOp = (userOp: UserOperation): Record<string, string> => {
+    const v07: Record<string, string> = {
+      sender: asHex(userOp.sender),
+      nonce: asHex(userOp.nonce),
+      callData: asHex(userOp.callData),
+      callGasLimit: asHex(userOp.callGasLimit),
+      verificationGasLimit: asHex(userOp.verificationGasLimit),
+      preVerificationGas: asHex(userOp.preVerificationGas),
+      maxFeePerGas: asHex(userOp.maxFeePerGas),
+      maxPriorityFeePerGas: asHex(userOp.maxPriorityFeePerGas),
+      signature: asHex(userOp.signature)
+    }
+    if (userOp.initCode != null && userOp.initCode.length > 2) {
+      v07.factory = asHex(ethers.utils.hexDataSlice(userOp.initCode, 0, 20))
+      v07.factoryData = asHex(ethers.utils.hexDataSlice(userOp.initCode, 20))
+    }
+    if (userOp.paymaster != null && ethers.constants.AddressZero !== ethers.utils.getAddress(userOp.paymaster)) {
+      v07.paymaster = asHex(userOp.paymaster)
+      v07.paymasterVerificationGasLimit = asHex(userOp.paymasterVerificationGasLimit)
+      v07.paymasterPostOpGasLimit = asHex(userOp.paymasterPostOpGasLimit)
+      v07.paymasterData = asHex(userOp.paymasterData)
+    }
+    return v07
+  }
 
   return async function (userOp) {
     if (debug) {
@@ -43,15 +74,53 @@ export function rpcUserOpSender (provider: ethers.providers.JsonRpcProvider, ent
 
     const cleanUserOp = Object.keys(userOp).map(key => {
       let val = (userOp as any)[key]
-      if (typeof val !== 'string' || !val.startsWith('0x')) {
-        val = hexValue(val)
-      }
+      val = asHex(val)
       return [key, val]
     })
       .reduce((set, [k, v]) => ({ ...set, [k]: v }), {})
-    await provider.send('eth_sendUserOperation', [cleanUserOp, entryPointAddress]).catch(e => {
-      throw e.error ?? e
-    })
+    const logV07Snapshot = (rpcUserOp: Record<string, string>): void => {
+      const paymasterData = rpcUserOp.paymasterData ?? '0x'
+      const paymasterDataPrefix = paymasterData.length > 66 ? `${paymasterData.slice(0, 66)}...` : paymasterData
+      console.log('bundler v0.7 userOp snapshot:', {
+        sender: rpcUserOp.sender,
+        nonce: rpcUserOp.nonce,
+        callGasLimit: rpcUserOp.callGasLimit,
+        verificationGasLimit: rpcUserOp.verificationGasLimit,
+        preVerificationGas: rpcUserOp.preVerificationGas,
+        maxFeePerGas: rpcUserOp.maxFeePerGas,
+        maxPriorityFeePerGas: rpcUserOp.maxPriorityFeePerGas,
+        paymaster: rpcUserOp.paymaster ?? '0x',
+        paymasterVerificationGasLimit: rpcUserOp.paymasterVerificationGasLimit ?? '0x',
+        paymasterPostOpGasLimit: rpcUserOp.paymasterPostOpGasLimit ?? '0x',
+        paymasterDataLength: paymasterData.length,
+        paymasterDataPrefix
+      })
+    }
+    const logEstimateFailure = async (rpcUserOp: Record<string, string>): Promise<void> => {
+      try {
+        await provider.send('eth_estimateUserOperationGas', [rpcUserOp, entryPointAddress])
+      } catch (estimateErr: any) {
+        const raw = estimateErr?.error ?? estimateErr
+        console.error('bundler estimateUserOperationGas error:', raw)
+      }
+    }
+    try {
+      await provider.send('eth_sendUserOperation', [cleanUserOp, entryPointAddress])
+    } catch (e: any) {
+      const err = e.error ?? e
+      const msg = String(err?.message ?? '')
+      if (msg.includes('Unrecognized key(s) in object: \'initCode\'')) {
+        const v07UserOp = toV07RpcUserOp(userOp)
+        logV07Snapshot(v07UserOp)
+        await logEstimateFailure(v07UserOp)
+        await provider.send('eth_sendUserOperation', [v07UserOp, entryPointAddress]).catch(e2 => {
+          throw e2.error ?? e2
+        })
+      } else {
+        await logEstimateFailure(cleanUserOp as Record<string, string>)
+        throw err
+      }
+    }
     return undefined
   }
 }
@@ -218,7 +287,15 @@ export class AASigner extends Signer {
    * @param sendUserOp function to actually send the UserOp to the entryPoint.
    * @param index - index of this account for this signer.
    */
-  constructor (readonly signer: Signer, readonly entryPointAddress: string, readonly sendUserOp: SendUserOp, readonly accountFactoryAddress: string, readonly index = 0, readonly provider = signer.provider) {
+  constructor (
+    readonly signer: Signer,
+    readonly entryPointAddress: string,
+    readonly sendUserOp: SendUserOp,
+    readonly accountFactoryAddress: string,
+    readonly index = 0,
+    readonly provider = signer.provider,
+    readonly userOpMiddleware?: UserOpMiddleware
+  ) {
     super()
     this.entryPoint = EntryPoint__factory.connect(entryPointAddress, signer)
     this.accountFactory = SimpleAccountFactory__factory.connect(accountFactoryAddress, signer)
@@ -390,7 +467,7 @@ export class AASigner extends Signer {
       maxPriorityFeePerGas = gasPrice
       maxFeePerGas = gasPrice
     }
-    const userOp = await fillAndSign({
+    let userOpRequest: Partial<UserOperation> = {
       sender: this._account!.address,
       initCode,
       nonce: initCode == null ? tx.nonce : this.index,
@@ -398,7 +475,20 @@ export class AASigner extends Signer {
       callGasLimit: tx.gasLimit,
       maxPriorityFeePerGas,
       maxFeePerGas
-    }, this.signer, this.entryPoint)
+    }
+    // Fill gas/nonce defaults first.
+    userOpRequest = await fillUserOp(userOpRequest, this.entryPoint)
+    if (this.userOpMiddleware != null) {
+      // 1) sponsor once with current gas fields
+      userOpRequest = await this.userOpMiddleware(userOpRequest)
+      // 2) force preVerificationGas re-calc after paymaster fields are attached.
+      // fillUserOp only recalculates when the field is zero.
+      userOpRequest.preVerificationGas = 0
+      userOpRequest = await fillUserOp(userOpRequest, this.entryPoint)
+      // 3) sponsor again so paymaster signature matches the final gas fields
+      userOpRequest = await this.userOpMiddleware(userOpRequest)
+    }
+    const userOp = await fillAndSign(userOpRequest, this.signer, this.entryPoint)
 
     return userOp
   }

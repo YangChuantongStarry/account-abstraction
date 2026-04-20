@@ -8,6 +8,22 @@ import 'solidity-coverage'
 
 import * as fs from 'fs'
 
+const envPath = '.env'
+if (fs.existsSync(envPath)) {
+  const envText = fs.readFileSync(envPath, 'utf8')
+  for (const rawLine of envText.split('\n')) {
+    const line = rawLine.trim()
+    if (line === '' || line.startsWith('#')) continue
+    const sep = line.indexOf('=')
+    if (sep <= 0) continue
+    const key = line.slice(0, sep).trim()
+    const value = line.slice(sep + 1).trim()
+    if (process.env[key] == null) {
+      process.env[key] = value
+    }
+  }
+}
+
 const SALT = '0x90d8084deab30c2a37c45e8d47f49f2f7965183cb6990a98943ef94940681de3'
 process.env.SALT = process.env.SALT ?? SALT
 
