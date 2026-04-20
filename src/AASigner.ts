@@ -315,12 +315,16 @@ export class AASigner extends Signer {
       entryPoint.on('UserOperationEvent', listener)
       // for some reason, 'on' takes at least 2 seconds to be triggered on local network. so add a one-shot timer:
       // eslint-disable-next-line @typescript-eslint/no-misused-promises
-      setTimeout(async () => await entryPoint.queryFilter(entryPoint.filters.UserOperationEvent(userOpHash)).then(query => {
+      setTimeout(async () => {
+        // Bounded block range: omitting toBlock queries to "latest" and can exceed RPC getLogs limits.
+        const latest = await provider.getBlockNumber()
+        const fromBlock = Math.max(0, latest - 5000)
+        const query = await entryPoint.queryFilter(entryPoint.filters.UserOperationEvent(userOpHash), fromBlock, latest)
         if (query.length > 0) {
           // eslint-disable-next-line @typescript-eslint/no-floating-promises
           listener(query[0])
         }
-      }), 500)
+      }, 500)
     })
     const resp: TransactionResponse = {
       hash: userOpHash,

@@ -70,6 +70,11 @@ const config: HardhatUserConfig = {
       chainId: 9000,
       accounts: [process.env.LOCAL_DEPLOYER_PRIVATE_KEY ?? LOCAL_ANVIL_ACCOUNT_0]
     },
+    uptickTest9000: {
+      url: 'http://54.254.15.166:10545',
+      chainId: 9000,
+      accounts: [process.env.LOCAL_DEPLOYER_PRIVATE_KEY ?? LOCAL_ANVIL_ACCOUNT_0]
+    },
     dev: { url: 'http://localhost:8545' },
     // github action starts localgeth service, for gas calculations
     localgeth: { url: 'http://localgeth:8545' },

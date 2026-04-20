@@ -27,6 +27,7 @@
  *   （本地为 EntryPoint.handleOps，远端为 eth_sendUserOperation）。
  * - UserOp 的 callData 实际是 SimpleAccount.execute(to, value, data)，
  *   即「账户合约代你执行」对 TestCounter 的调用（可带 value，即内部再转 ETH）。
+ * - Native（原生币）转账：aasigner.sendTransaction({ to, value, data: '0x' })，由账户合约向 to 转链上 native balance（eth_getBalance，非 ERC-20）。
  *
  * ---------------------------------------------------------------------------
  * 三、「签名」发生在哪里、签的是什么
@@ -124,6 +125,34 @@ import { TransactionReceipt } from '@ethersproject/abstract-provider/src.ts/inde
 
   const prebalance = await provider.getBalance(myAddress)
   console.log('balance=', prebalance.div(1e9).toString(), 'deposit=', preDeposit.div(1e9).toString())
+
+  // Native 转账：0.01 链上原生币（与 eth_getBalance / gas 为同一种资产，通常 18 位小数；非 ERC-20）。
+  const nativeTransferRecipient = '0x102e92fd4e0290e2a7412037b25b917063961562'
+  const nativeTransferAmount = parseEther('0.01')
+  const recipientNativeBefore = await provider.getBalance(nativeTransferRecipient)
+  let aaWalletNative = await provider.getBalance(myAddress)
+  if (aaWalletNative.lt(nativeTransferAmount)) {
+    console.log('prefund AA wallet (Native) for transfer')
+    await ethersSigner.sendTransaction({ to: myAddress, value: nativeTransferAmount.sub(aaWalletNative) })
+    aaWalletNative = await provider.getBalance(myAddress)
+  }
+  console.log('Native transfer:', formatUnits(nativeTransferAmount, 'ether'), 'Native →', nativeTransferRecipient)
+  const nativeTransferResp = await aasigner.sendTransaction({
+    to: nativeTransferRecipient,
+    value: nativeTransferAmount,
+    data: '0x'
+  })
+  console.log('Native transfer userOpHash=', nativeTransferResp.hash)
+  const nativeTransferRcpt = await nativeTransferResp.wait()
+  const recipientNativeAfter = await provider.getBalance(nativeTransferRecipient)
+  const nativeDeltaWei = recipientNativeAfter.sub(recipientNativeBefore)
+  console.log(
+    'Native transfer mined, handleOps txHash=', nativeTransferRcpt.transactionHash,
+    'recipient Native before/after (ether)=', formatUnits(recipientNativeBefore, 'ether'), '/', formatUnits(recipientNativeAfter, 'ether'),
+    'delta(wei)=', nativeDeltaWei.toString()
+  )
+  console.log('Verify on explorer: address **Native balance**, not ERC-20 Token tab.')
+
   console.log('estimate direct call', { gasUsed: await testCounter.connect(ethersSigner).estimateGas.justemit().then(t => t.toNumber()) })
   // ret.hash 此处为 userOpHash（见 AASigner.userEventResponse），不是传统 tx hash；上链后 rcpt.transactionHash 才是 bundle 交易哈希。
   const ret = await testCounter.justemit()
@@ -136,7 +165,7 @@ import { TransactionReceipt } from '@ethersproject/abstract-provider/src.ts/inde
   const gasPaid = prebalance.sub(await provider.getBalance(myAddress))
   const depositPaid = preDeposit.sub(await entryPoint.balanceOf(myAddress))
   console.log('paid (from balance)=', formatUnits(gasPaid, 'gwei'), 'paid (from deposit)', depositPaid.div(1e9).toString(), 'gasUsed=', rcpt.gasUsed)
-  const logs = await entryPoint.queryFilter('*' as any, rcpt.blockNumber)
+  const logs = await entryPoint.queryFilter('*' as any, rcpt.blockNumber, rcpt.blockNumber)
   console.log(logs.map((e: any) => ({ ev: e.event, ...objdump(e.args!) })))
   console.log('1st run gas used:', await evInfo(rcpt))
 
@@ -147,7 +176,7 @@ import { TransactionReceipt } from '@ethersproject/abstract-provider/src.ts/inde
   async function evInfo (rcpt: TransactionReceipt): Promise<any> {
     // TODO: checking only latest block...
     const block = rcpt.blockNumber
-    const ev = await entryPoint.queryFilter(entryPoint.filters.UserOperationEvent(), block)
+    const ev = await entryPoint.queryFilter(entryPoint.filters.UserOperationEvent(), block, block)
     // if (ev.length === 0) return {}
     return ev.map(event => {
       const { nonce, actualGasUsed } = event.args
