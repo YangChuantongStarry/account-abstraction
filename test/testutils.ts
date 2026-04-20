@@ -1,8 +1,7 @@
 import { ethers } from 'hardhat'
-import { toHex } from 'hardhat/internal/util/bigint'
 import {
   arrayify,
-  hexDataSlice,
+  hexConcat, hexDataSlice,
   hexlify,
   hexZeroPad,
   Interface,
@@ -14,26 +13,18 @@ import {
   EntryPoint,
   EntryPoint__factory,
   IERC20,
-  Simple7702Account__factory,
   SimpleAccount,
-  SimpleAccountFactory,
   SimpleAccountFactory__factory,
   SimpleAccount__factory,
-  TestAggregatedAccountFactory,
-  TestERC20__factory,
-  TestPaymasterRevertCustomError__factory
+  SimpleAccountFactory,
+  TestAggregatedAccountFactory, TestPaymasterRevertCustomError__factory, TestERC20__factory
 } from '../typechain'
-import { BytesLike } from '@ethersproject/bytes'
-import { JsonRpcProvider, Provider } from '@ethersproject/providers'
+import { BytesLike, Hexable } from '@ethersproject/bytes'
 import { expect } from 'chai'
 import { Create2Factory } from '../src/Create2Factory'
 import { debugTransaction } from './debugTx'
 import { UserOperation } from './UserOperation'
-import { encodePaymasterSignature, packUserOp, simulateValidation } from './UserOp'
-import Debug from 'debug'
-import { toChecksumAddress } from 'ethereumjs-util'
-
-const debug = Debug('testutils')
+import { packUserOp, simulateValidation } from './UserOp'
 
 export const AddressZero = ethers.constants.AddressZero
 export const HashZero = ethers.constants.HashZero
@@ -76,9 +67,9 @@ export async function getTokenBalance (token: IERC20, address: string): Promise<
 let counter = 0
 
 // create non-random account, so gas calculations are deterministic
-export function createAccountOwner (provider: Provider = ethers.provider): Wallet {
+export function createAccountOwner (): Wallet {
   const privateKey = keccak256(Buffer.from(arrayify(BigNumber.from(++counter))))
-  return new ethers.Wallet(privateKey, provider)
+  return new ethers.Wallet(privateKey, ethers.provider)
   // return new ethers.Wallet('0x'.padEnd(66, privkeyBase), ethers.provider);
 }
 
@@ -92,7 +83,7 @@ export function callDataCost (data: string): number {
     .reduce((sum, x) => sum + x)
 }
 
-export async function calcGasUsage (rcpt: ContractReceipt, entryPoint: EntryPoint, beneficiaryAddress?: string): Promise<{ actualGasCost: BigNumber }> {
+export async function calcGasUsage (rcpt: ContractReceipt, entryPoint: EntryPoint, beneficiaryAddress?: string): Promise<{ actualGasCost: BigNumberish }> {
   const actualGas = await rcpt.gasUsed
   const logs = await entryPoint.queryFilter(entryPoint.filters.UserOperationEvent(), rcpt.blockHash)
   const { actualGasCost, actualGasUsed } = logs[0].args
@@ -107,14 +98,20 @@ export async function calcGasUsage (rcpt: ContractReceipt, entryPoint: EntryPoin
 }
 
 // helper function to create the initCode to deploy the account, using our account factory.
-export function getAccountFactoryData (owner: string, factory: SimpleAccountFactory, salt = 0): BytesLike {
-  return factory.interface.encodeFunctionData('createAccount', [owner, salt])
+export function getAccountInitCode (owner: string, factory: SimpleAccountFactory, salt = 0): BytesLike {
+  return hexConcat([
+    factory.address,
+    factory.interface.encodeFunctionData('createAccount', [owner, salt])
+  ])
 }
 
-export async function getAggregatedAccountFactoryData (entryPoint: string, factory: TestAggregatedAccountFactory, salt = 0): Promise<BytesLike> {
+export async function getAggregatedAccountInitCode (entryPoint: string, factory: TestAggregatedAccountFactory, salt = 0): Promise<BytesLike> {
   // the test aggregated account doesn't check the owner...
   const owner = AddressZero
-  return factory.interface.encodeFunctionData('createAccount', [owner, salt])
+  return hexConcat([
+    factory.address,
+    factory.interface.encodeFunctionData('createAccount', [owner, salt])
+  ])
 }
 
 // given the parameters as AccountDeployer, return the resulting "counterfactual address" that it would create.
@@ -167,7 +164,6 @@ const decodeRevertReasonContracts = new Interface([
   ...EntryPoint__factory.createInterface().fragments,
   ...TestPaymasterRevertCustomError__factory.createInterface().fragments,
   ...TestERC20__factory.createInterface().fragments, // for OZ errors,
-  ...Simple7702Account__factory.createInterface().fragments,
   'error ECDSAInvalidSignature()'
 ]) // .filter(f => f.type === 'error'))
 
@@ -196,7 +192,7 @@ export function decodeRevertReason (data: string | Error, nullIfNoMatch = true):
     // treat any error "bytes" argument as possible error to decode (e.g. FailedOpWithRevert, PostOpReverted)
     const args = err.args.map((arg: any, index) => {
       switch (err.errorFragment.inputs[index].type) {
-        case 'bytes' : return decodeRevertReason(arg, false)
+        case 'bytes' : return decodeRevertReason(arg)
         case 'string': return `"${(arg as string)}"`
         default: return arg
       }
@@ -221,17 +217,17 @@ export async function checkForGeth (): Promise<void> {
 
   currentNode = await provider.request({ method: 'web3_clientVersion' })
 
-  debug('node version:', currentNode)
+  console.log('node version:', currentNode)
   // NOTE: must run geth with params:
   // --http.api personal,eth,net,web3
   // --allow-insecure-unlock
-  // if (currentNode.match(/geth/i) != null) {
-  //   for (let i = 0; i < 2; i++) {
-  //     const acc = await provider.request({ method: 'personal_newAccount', params: ['pass'] }).catch(rethrow())
-  //     await provider.request({ method: 'personal_unlockAccount', params: [acc, 'pass'] }).catch(rethrow())
-  //     await fund(acc, '10')
-  //   }
-  // }
+  if (currentNode.match(/geth/i) != null) {
+    for (let i = 0; i < 2; i++) {
+      const acc = await provider.request({ method: 'personal_newAccount', params: ['pass'] }).catch(rethrow)
+      await provider.request({ method: 'personal_unlockAccount', params: [acc, 'pass'] }).catch(rethrow)
+      await fund(acc, '10')
+    }
+  }
 }
 
 // remove "array" members, convert values to strings.
@@ -279,7 +275,7 @@ export async function checkForBannedOps (txHash: string, checkPaymaster: boolean
 
 export async function deployEntryPoint (provider = ethers.provider): Promise<EntryPoint> {
   const create2factory = new Create2Factory(provider)
-  const addr = toChecksumAddress(await create2factory.deploy(EntryPoint__factory.bytecode, process.env.SALT, process.env.COVERAGE != null ? 20e6 : 8e6))
+  const addr = await create2factory.deploy(EntryPoint__factory.bytecode, process.env.SALT, process.env.COVERAGE != null ? 20e6 : 8e6)
   return EntryPoint__factory.connect(addr, provider.getSigner())
 }
 
@@ -302,11 +298,7 @@ export async function createAccount (
   }> {
   const accountFactory = _factory ?? await new SimpleAccountFactory__factory(ethersSigner).deploy(entryPoint)
   const implementation = await accountFactory.accountImplementation()
-  const entryPointContract = EntryPoint__factory.connect(entryPoint, ethersSigner)
-  const senderCreator = await entryPointContract.senderCreator()
-  await (ethersSigner.provider as JsonRpcProvider).send('hardhat_setBalance', [senderCreator, toHex(100e18)])
-  const senderCreatorSigner = await ethers.getImpersonatedSigner(senderCreator)
-  await accountFactory.connect(senderCreatorSigner).createAccount(accountOwner, 0)
+  await accountFactory.createAccount(accountOwner, 0)
   const accountAddress = await accountFactory.getAddress(accountOwner, 0)
   const proxy = SimpleAccount__factory.connect(accountAddress, ethersSigner)
   return {
@@ -322,29 +314,15 @@ export function packAccountGasLimits (verificationGasLimit: BigNumberish, callGa
   ])
 }
 
-export function packPaymasterData (
-  paymaster: string,
-  paymasterVerificationGasLimit: BigNumberish,
-  postOpGasLimit: BigNumberish,
-  paymasterData: BytesLike | undefined,
-  paymasterSignature: BytesLike | undefined,
-  forSigning: boolean
-): string {
+export function packPaymasterData (paymaster: string, paymasterVerificationGasLimit: BytesLike | Hexable | number | bigint, postOpGasLimit: BytesLike | Hexable | number | bigint, paymasterData: string): string {
   return ethers.utils.hexConcat([
-    paymaster,
-    hexZeroPad(hexlify(paymasterVerificationGasLimit, { hexPad: 'left' }), 16),
-    hexZeroPad(hexlify(postOpGasLimit, { hexPad: 'left' }), 16),
-    paymasterData ?? '0x',
-    encodePaymasterSignature(paymasterSignature, forSigning)
+    paymaster, hexZeroPad(hexlify(paymasterVerificationGasLimit, { hexPad: 'left' }), 16),
+    hexZeroPad(hexlify(postOpGasLimit, { hexPad: 'left' }), 16), paymasterData
   ])
 }
 
 export function unpackAccountGasLimits (accountGasLimits: string): { verificationGasLimit: number, callGasLimit: number } {
   return { verificationGasLimit: parseInt(accountGasLimits.slice(2, 34), 16), callGasLimit: parseInt(accountGasLimits.slice(34), 16) }
-}
-
-export function unpackAccountGasFees (accountGasFees: string): { maxPriorityFeePerGas: number, maxFeePerGas: number } {
-  return { maxPriorityFeePerGas: parseInt(accountGasFees.slice(2, 34), 16), maxFeePerGas: parseInt(accountGasFees.slice(34), 16) }
 }
 
 export interface ValidationData {
@@ -458,21 +436,4 @@ export async function findSimulationUserOpWithMin (f: (n: number) => Promise<Use
       }
     }, min, max, delta
   )
-}
-
-// call entryPoint.getUserOpHash, but use state-override to run it with specific code (e.g. eip-7702 delegate) on the sender's code.
-export async function callGetUserOpHashWithCode (entryPoint: EntryPoint, userop: UserOperation, senderCode: any): Promise<string> {
-  const stateOverride = senderCode == null
-    ? null
-    : {
-        [userop.sender]: {
-          code: senderCode
-        }
-      }
-  return await ethers.provider.send('eth_call', [
-    {
-      to: entryPoint.address,
-      data: entryPoint.interface.encodeFunctionData('getUserOpHash', [packUserOp(userop)])
-    }, 'latest', stateOverride
-  ])
 }

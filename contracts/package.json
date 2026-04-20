@@ -1,7 +1,7 @@
 {
   "name": "@account-abstraction/contracts",
   "description": "Account Abstraction (EIP 4337) contracts",
-  "version": "0.9.0",
+  "version": "0.7.0",
   "scripts": {
     "prepack": "../scripts/prepack-contracts-package.sh",
     "postpack": "../scripts/postpack-contracts-package.sh"
@@ -23,7 +23,7 @@
     "url": "https://github.com/eth-infinitism/account-abstraction/issues"
   },
   "dependencies": {
-    "@openzeppelin/contracts": "^5.1.0",
+    "@openzeppelin/contracts": "^5.0.0",
     "@uniswap/v3-periphery": "^1.4.3"
   }
 }

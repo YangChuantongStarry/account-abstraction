@@ -1,9 +1,7 @@
-// SPDX-License-Identifier: GPL-3.0
-pragma solidity ^0.8.28;
+// SPDX-License-Identifier: GPL-3.0-only
+pragma solidity ^0.8.23;
 
-/* solhint-disable gas-custom-errors */
-
-import "../accounts/SimpleAccount.sol";
+import "../samples/SimpleAccount.sol";
 import "../core/Helpers.sol";
 
 /**
@@ -39,11 +37,12 @@ contract TestExpiryAccount is SimpleAccount {
     /// implement template method of BaseAccount
     function _validateSignature(PackedUserOperation calldata userOp, bytes32 userOpHash)
     internal override view returns (uint256 validationData) {
-        address signer = ECDSA.recover(userOpHash,userOp.signature);
+        bytes32 hash = MessageHashUtils.toEthSignedMessageHash(userOpHash);
+        address signer = ECDSA.recover(hash,userOp.signature);
         uint48 _until = ownerUntil[signer];
         uint48 _after = ownerAfter[signer];
 
-        // We have "until" value for all valid owners. so zero means "invalid signature"
+        //we have "until" value for all valid owners. so zero means "invalid signature"
         bool sigFailed = _until == 0;
         return _packValidationData(sigFailed, _until, _after);
     }

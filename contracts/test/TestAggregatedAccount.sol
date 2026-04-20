@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
-pragma solidity ^0.8.28;
+pragma solidity ^0.8.23;
 
-import "../accounts/SimpleAccount.sol";
+import "../samples/SimpleAccount.sol";
 import "../core/Helpers.sol";
 
 /**

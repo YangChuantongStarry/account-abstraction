@@ -1,11 +1,8 @@
 import { Wallet } from 'ethers'
 import { ethers } from 'hardhat'
 import { expect } from 'chai'
-import { toHex } from 'hardhat/internal/util/bigint'
-
 import {
   ERC1967Proxy__factory,
-  EntryPoint,
   SimpleAccount,
   SimpleAccountFactory__factory,
   SimpleAccount__factory,
@@ -15,29 +12,27 @@ import {
   TestUtil__factory
 } from '../typechain'
 import {
-  HashZero,
-  ONE_ETH,
   createAccount,
-  createAccountOwner,
   createAddress,
-  deployEntryPoint,
+  createAccountOwner,
   getBalance,
-  isDeployed
+  isDeployed,
+  ONE_ETH,
+  HashZero, deployEntryPoint
 } from './testutils'
 import { fillUserOpDefaults, getUserOpHash, encodeUserOp, signUserOp, packUserOp } from './UserOp'
 import { parseEther } from 'ethers/lib/utils'
 import { UserOperation } from './UserOperation'
-import { JsonRpcProvider } from '@ethersproject/providers'
 
 describe('SimpleAccount', function () {
-  let entryPoint: EntryPoint
+  let entryPoint: string
   let accounts: string[]
   let testUtil: TestUtil
   let accountOwner: Wallet
   const ethersSigner = ethers.provider.getSigner()
 
   before(async function () {
-    entryPoint = await deployEntryPoint()
+    entryPoint = await deployEntryPoint().then(e => e.address)
     accounts = await ethers.provider.listAccounts()
     // ignore in geth.. this is just a sanity test. should be refactored to use a single-account mode..
     if (accounts.length < 2) this.skip()
@@ -46,16 +41,14 @@ describe('SimpleAccount', function () {
   })
 
   it('owner should be able to call transfer', async () => {
-    const { proxy: account } = await createAccount(ethers.provider.getSigner(), accounts[0], entryPoint.address)
+    const { proxy: account } = await createAccount(ethers.provider.getSigner(), accounts[0], entryPoint)
     await ethersSigner.sendTransaction({ from: accounts[0], to: account.address, value: parseEther('2') })
     await account.execute(accounts[2], ONE_ETH, '0x')
   })
   it('other account should not be able to call transfer', async () => {
-    const { proxy: account } = await createAccount(ethers.provider.getSigner(), accounts[0], entryPoint.address)
-    const ethersSigner = ethers.provider.getSigner(1)
-    const ethersSignerAddress = await ethersSigner.getAddress()
-    await expect(account.connect(ethersSigner).execute(accounts[2], ONE_ETH, '0x'))
-      .to.be.revertedWith(`NotOwnerOrEntryPoint("${ethersSignerAddress}", "${account.address}", "${entryPoint.address}", "${accounts[0]}")`)
+    const { proxy: account } = await createAccount(ethers.provider.getSigner(), accounts[0], entryPoint)
+    await expect(account.connect(ethers.provider.getSigner(1)).execute(accounts[2], ONE_ETH, '0x'))
+      .to.be.revertedWith('account: not Owner or EntryPoint')
   })
 
   it('should pack in js the same as solidity', async () => {
@@ -69,21 +62,39 @@ describe('SimpleAccount', function () {
     let account: SimpleAccount
     let counter: TestCounter
     before(async () => {
-      ({ proxy: account } = await createAccount(ethersSigner, await ethersSigner.getAddress(), entryPoint.address))
+      ({ proxy: account } = await createAccount(ethersSigner, await ethersSigner.getAddress(), entryPoint))
       counter = await new TestCounter__factory(ethersSigner).deploy()
+    })
+
+    it('should allow zero value array', async () => {
+      const counterJustEmit = await counter.populateTransaction.justemit().then(tx => tx.data!)
+      const rcpt = await account.executeBatch(
+        [counter.address, counter.address],
+        [],
+        [counterJustEmit, counterJustEmit]
+      ).then(async t => await t.wait())
+      const targetLogs = await counter.queryFilter(counter.filters.CalledFrom(), rcpt.blockHash)
+      expect(targetLogs.length).to.eq(2)
     })
 
     it('should allow transfer value', async () => {
       const counterJustEmit = await counter.populateTransaction.justemit().then(tx => tx.data!)
       const target = createAddress()
       await ethersSigner.sendTransaction({ from: accounts[0], to: account.address, value: parseEther('2') })
-      const rcpt = await account.executeBatch([
-        { target: target, value: ONE_ETH, data: '0x' },
-        { target: counter.address, value: 0, data: counterJustEmit }
-      ]).then(async t => await t.wait())
+      const rcpt = await account.executeBatch(
+        [target, counter.address],
+        [ONE_ETH, 0],
+        ['0x', counterJustEmit]
+      ).then(async t => await t.wait())
       expect(await ethers.provider.getBalance(target)).to.equal(ONE_ETH)
       const targetLogs = await counter.queryFilter(counter.filters.CalledFrom(), rcpt.blockHash)
       expect(targetLogs.length).to.eq(1)
+    })
+
+    it('should fail with wrong array length', async () => {
+      const counterJustEmit = await counter.populateTransaction.justemit().then(tx => tx.data!)
+      await expect(account.executeBatch([counter.address, counter.address], [0], [counterJustEmit, counterJustEmit]))
+        .to.be.revertedWith('wrong array lengths')
     })
   })
 
@@ -144,19 +155,9 @@ describe('SimpleAccount', function () {
   })
 
   context('SimpleAccountFactory', () => {
-    it('should reject calls coming from any address that is not SenderCreator', async () => {
+    it('sanity: check deployer', async () => {
       const ownerAddr = createAddress()
-      let deployer = await new SimpleAccountFactory__factory(ethersSigner).deploy(entryPoint.address)
-      const ethersSignerAddress = await ethersSigner.getAddress()
-      const senderCreator = await entryPoint.senderCreator()
-      await expect(deployer.createAccount(ownerAddr, 1234))
-        .to.be.revertedWith(`NotSenderCreator("${ethersSignerAddress}", "${deployer.address}", "${senderCreator}")`)
-
-      // switch deployer contract to an impersonating signer
-      await (ethersSigner.provider as JsonRpcProvider).send('hardhat_setBalance', [senderCreator, toHex(100e18)])
-      const senderCreatorSigner = await ethers.getImpersonatedSigner(senderCreator)
-      deployer = deployer.connect(senderCreatorSigner)
-
+      const deployer = await new SimpleAccountFactory__factory(ethersSigner).deploy(entryPoint)
       const target = await deployer.callStatic.createAccount(ownerAddr, 1234)
       expect(await isDeployed(target)).to.eq(false)
       await deployer.createAccount(ownerAddr, 1234)

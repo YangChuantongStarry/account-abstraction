@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT
-pragma solidity ^0.8.28;
+// SPDX-License-Identifier: GPL-3.0
+pragma solidity >=0.7.5;
 
 import "./PackedUserOperation.sol";
 import "./IEntryPoint.sol";
@@ -13,15 +13,6 @@ interface IEntryPointSimulations is IEntryPoint {
         uint256 paymasterValidationData;
         bool targetSuccess;
         bytes targetResult;
-    }
-
-    /**
-     * Returned aggregated signature info:
-     * The aggregator returned by the account, and its current stake.
-     */
-    struct AggregatorStakeInfo {
-        address aggregator;
-        StakeInfo stakeInfo;
     }
 
     /**
@@ -58,11 +49,13 @@ interface IEntryPointSimulations is IEntryPoint {
     );
 
     /**
-     * Simulate the full execution of a UserOperation, including both validation and target execution.
-     * It performs a full validation of the UserOperation, but ignores signature error.
-     * An optional target address is called after the UserOperation succeeds,
-     * and this call's status and returned data value are returned as part of the `ExecutionResult` struct.
-     * @param op             - The UserOperation to simulate.
+     * Simulate full execution of a UserOperation (including both validation and target execution)
+     * It performs full validation of the UserOperation, but ignores signature error.
+     * An optional target address is called after the userop succeeds,
+     * and its value is returned (before the entire call is reverted).
+     * Note that in order to collect the the success/failure of the target call, it must be executed
+     * with trace enabled to track the emitted events.
+     * @param op The UserOperation to simulate.
      * @param target         - If nonzero, a target address to call after userop simulation. If called,
      *                         the targetSuccess and targetResult are set to the return from that call.
      * @param targetCallData - CallData to pass to target address.

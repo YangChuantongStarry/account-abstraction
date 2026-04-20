@@ -2,16 +2,8 @@ import './aa.init'
 import { BigNumber, Event, Wallet } from 'ethers'
 import { expect } from 'chai'
 import {
-  EntryPoint,
-  IEntryPoint__factory,
-  INonceManager__factory,
-  IStakeManager__factory,
-  MaliciousAccount__factory,
-  SenderCreator__factory,
   SimpleAccount,
   SimpleAccountFactory,
-  SimpleAccountFactory__factory,
-  TestAggregatedAccount,
   TestAggregatedAccount__factory,
   TestAggregatedAccountFactory__factory,
   TestCounter,
@@ -22,61 +14,51 @@ import {
   TestExpiryAccount__factory,
   TestPaymasterAcceptAll,
   TestPaymasterAcceptAll__factory,
-  TestPaymasterRevertCustomError__factory,
-  TestPaymasterWithPostOp,
-  TestPaymasterWithPostOp__factory,
   TestRevertAccount__factory,
+  TestAggregatedAccount,
   TestSignatureAggregator,
   TestSignatureAggregator__factory,
+  MaliciousAccount__factory,
   TestWarmColdAccount__factory,
-  TestCurrentUserOpHash__factory,
-  SimpleAccount__factory
+  TestPaymasterRevertCustomError__factory,
+  IEntryPoint__factory,
+  SimpleAccountFactory__factory,
+  IStakeManager__factory,
+  INonceManager__factory,
+  EntryPoint,
+  TestPaymasterWithPostOp__factory,
+  TestPaymasterWithPostOp
 } from '../typechain'
-
 import {
-  DefaultsForUserOp,
-  fillAndSign,
-  fillSignAndPack,
-  fillUserOp,
-  getUserOpHash,
-  packUserOp,
-  simulateValidation
-} from './UserOp'
+  AddressZero,
+  createAccountOwner,
+  fund,
+  checkForGeth,
+  rethrow,
+  tostr,
+  getAccountInitCode,
+  calcGasUsage,
+  ONE_ETH,
+  TWO_ETH,
+  deployEntryPoint,
+  getBalance,
+  createAddress,
+  getAccountAddress,
+  HashZero,
+  createAccount,
+  getAggregatedAccountInitCode,
+  decodeRevertReason, parseValidationData, findUserOpWithMin
+} from './testutils'
+import { DefaultsForUserOp, fillAndSign, fillSignAndPack, getUserOpHash, packUserOp, simulateValidation } from './UserOp'
 import { PackedUserOperation, UserOperation } from './UserOperation'
 import { PopulatedTransaction } from 'ethers/lib/ethers'
 import { ethers } from 'hardhat'
-import { arrayify, defaultAbiCoder, hexZeroPad, parseEther, hexConcat } from 'ethers/lib/utils'
+import { arrayify, defaultAbiCoder, hexZeroPad, parseEther } from 'ethers/lib/utils'
+import { debugTransaction } from './debugTx'
 import { BytesLike } from '@ethersproject/bytes'
 import { toChecksumAddress } from 'ethereumjs-util'
 import { getERC165InterfaceID } from '../src/Utils'
 import { UserOperationEventEvent } from '../typechain/contracts/interfaces/IEntryPoint'
-import {
-  AddressZero,
-  HashZero,
-  ONE_ETH,
-  TWO_ETH,
-  calcGasUsage,
-  checkForGeth,
-  createAccount,
-  createAccountOwner,
-  createAddress,
-  decodeRevertReason,
-  deployEntryPoint,
-  findUserOpWithMin,
-  fund,
-  getAccountAddress,
-  getAccountFactoryData,
-  getAggregatedAccountFactoryData,
-  getBalance,
-  parseValidationData,
-  rethrow,
-  tonumber,
-  tostr,
-  unpackAccountGasFees
-} from './testutils'
-import Debug from 'debug'
-
-const debug = Debug('entrypoint.test')
 
 describe('EntryPoint', function () {
   let entryPoint: EntryPoint
@@ -84,31 +66,28 @@ describe('EntryPoint', function () {
 
   let accountOwner: Wallet
   const ethersSigner = ethers.provider.getSigner()
-  let simpleAccount: SimpleAccount
-  let chainId: number
+  let account: SimpleAccount
 
   const globalUnstakeDelaySec = 2
   const paymasterStake = ethers.utils.parseEther('2')
-  const PENALTY_PERCENTAGE = 10
-  const PENALTY_GAS_THRESHOLD = 4e4
 
   before(async function () {
     this.timeout(20000)
     await checkForGeth()
 
-    chainId = await ethers.provider.getNetwork().then(net => net.chainId)
+    const chainId = await ethers.provider.getNetwork().then(net => net.chainId)
 
     entryPoint = await deployEntryPoint()
 
     accountOwner = createAccountOwner();
     ({
-      proxy: simpleAccount,
+      proxy: account,
       accountFactory: simpleAccountFactory
     } = await createAccount(ethersSigner, await accountOwner.getAddress(), entryPoint.address))
-    await fund(simpleAccount)
+    await fund(account)
 
     // sanity: validate helper functions
-    const sampleOp = await fillAndSign({ sender: simpleAccount.address }, accountOwner, entryPoint)
+    const sampleOp = await fillAndSign({ sender: account.address }, accountOwner, entryPoint)
     const packedOp = packUserOp(sampleOp)
     expect(getUserOpHash(sampleOp, entryPoint.address, chainId)).to.eql(await entryPoint.getUserOpHash(packedOp))
   })
@@ -134,13 +113,13 @@ describe('EntryPoint', function () {
 
     describe('without stake', () => {
       it('should fail to stake without value', async () => {
-        await expect(entryPoint.addStake(2)).to.revertedWith('InvalidStake(0, 0)')
+        await expect(entryPoint.addStake(2)).to.revertedWith('no stake specified')
       })
       it('should fail to stake without delay', async () => {
-        await expect(entryPoint.addStake(0, { value: ONE_ETH })).to.revertedWith('InvalidUnstakeDelay(0, 0)')
+        await expect(entryPoint.callStatic.addStake(0, { value: ONE_ETH })).to.revertedWith('must specify unstake delay')
       })
       it('should fail to unlock', async () => {
-        await expect(entryPoint.unlockStake()).to.revertedWith('NotStaked(0, 0, false)')
+        await expect(entryPoint.callStatic.unlockStake()).to.revertedWith('not staked')
       })
     })
     describe('with stake of 2 eth', () => {
@@ -164,7 +143,7 @@ describe('EntryPoint', function () {
         expect(stakeAfter).to.eq(stake.add(ONE_ETH))
       })
       it('should fail to withdraw before unlock', async () => {
-        await expect(entryPoint.withdrawStake(AddressZero)).to.revertedWith('StakeNotUnlocked(0,')
+        await expect(entryPoint.withdrawStake(AddressZero)).to.revertedWith('must call unlockStake() first')
       })
       describe('with unlocked stake', () => {
         before(async () => {
@@ -184,10 +163,10 @@ describe('EntryPoint', function () {
           })
         })
         it('should fail to withdraw before unlock timeout', async () => {
-          await expect(entryPoint.withdrawStake(AddressZero)).to.revertedWith('WithdrawalNotDue')
+          await expect(entryPoint.withdrawStake(AddressZero)).to.revertedWith('Stake withdrawal is not due')
         })
         it('should fail to unlock again', async () => {
-          await expect(entryPoint.unlockStake()).to.revertedWith('NotStaked(3000000000000000000, 2, false)')
+          await expect(entryPoint.callStatic.unlockStake()).to.revertedWith('already unstaking')
         })
         describe('after unstake delay', () => {
           before(async () => {
@@ -215,7 +194,7 @@ describe('EntryPoint', function () {
           })
 
           it('should fail to unlock again', async () => {
-            await expect(entryPoint.unlockStake()).to.revertedWith('NotStaked(3000000000000000000, 2, false)')
+            await expect(entryPoint.callStatic.unlockStake()).to.revertedWith('already unstaking')
           })
           it('should succeed to withdraw', async () => {
             const { stake } = await entryPoint.getDepositInfo(addr)
@@ -234,19 +213,18 @@ describe('EntryPoint', function () {
       })
     })
     describe('with deposit', () => {
-      let simpleAccount: SimpleAccount
+      let account: SimpleAccount
       before(async () => {
-        ({ proxy: simpleAccount } = await createAccount(ethersSigner, await ethersSigner.getAddress(), entryPoint.address,
-          simpleAccountFactory))
-        await simpleAccount.addDeposit({ value: ONE_ETH })
-        expect(await getBalance(simpleAccount.address)).to.equal(0)
-        expect(await simpleAccount.getDeposit()).to.eql(ONE_ETH)
+        ({ proxy: account } = await createAccount(ethersSigner, await ethersSigner.getAddress(), entryPoint.address, simpleAccountFactory))
+        await account.addDeposit({ value: ONE_ETH })
+        expect(await getBalance(account.address)).to.equal(0)
+        expect(await account.getDeposit()).to.eql(ONE_ETH)
       })
       it('should be able to withdraw', async () => {
-        const depositBefore = await simpleAccount.getDeposit()
-        await simpleAccount.withdrawDepositTo(simpleAccount.address, ONE_ETH)
-        expect(await getBalance(simpleAccount.address)).to.equal(1e18)
-        expect(await simpleAccount.getDeposit()).to.equal(depositBefore.sub(ONE_ETH))
+        const depositBefore = await account.getDeposit()
+        await account.withdrawDepositTo(account.address, ONE_ETH)
+        expect(await getBalance(account.address)).to.equal(1e18)
+        expect(await account.getDeposit()).to.equal(depositBefore.sub(ONE_ETH))
       })
     })
   })
@@ -256,8 +234,7 @@ describe('EntryPoint', function () {
     // note: for the actual opcode and storage rule restrictions see the reference bundler ValidationManager
     it('should not use banned ops during simulateValidation', async () => {
       const op1 = await fillSignAndPack({
-        factory: simpleAccountFactory.address,
-        factoryData: getAccountFactoryData(accountOwner1.address, simpleAccountFactory),
+        initCode: getAccountInitCode(accountOwner1.address, simpleAccountFactory),
         sender: await getAccountAddress(accountOwner1.address, simpleAccountFactory)
       }, accountOwner1, entryPoint)
       await fund(op1.sender)
@@ -293,6 +270,7 @@ describe('EntryPoint', function () {
         sender: maliciousAccount.address,
         nonce: await entryPoint.getNonce(maliciousAccount.address, 0),
         signature: defaultAbiCoder.encode(['uint256'], [block.baseFeePerGas]),
+        initCode: '0x',
         callData: '0x',
         callGasLimit: '0x' + 1e5.toString(16),
         verificationGasLimit: '0x' + 1e5.toString(16),
@@ -309,7 +287,7 @@ describe('EntryPoint', function () {
       try {
         await simulateValidation(userOpPacked, entryPoint.address, { gasLimit: 1e6 })
 
-        debug('after first simulation')
+        console.log('after first simulation')
         await ethers.provider.send('evm_mine', [])
         await expect(simulateValidation(userOpPacked, entryPoint.address, { gasLimit: 1e6 }))
           .to.revertedWith('Revert after first validation')
@@ -445,7 +423,7 @@ describe('EntryPoint', function () {
         // must be called from account itself
         const incNonceKey = 5
         const incrementCallData = entryPoint.interface.encodeFunctionData('incrementNonce', [incNonceKey])
-        const callData = simpleAccount.interface.encodeFunctionData('execute', [entryPoint.address, 0, incrementCallData])
+        const callData = account.interface.encodeFunctionData('execute', [entryPoint.address, 0, incrementCallData])
         const op = await fillSignAndPack({
           sender,
           callData,
@@ -473,14 +451,14 @@ describe('EntryPoint', function () {
       before(async () => {
         counter = await new TestCounter__factory(ethersSigner).deploy()
         const count = await counter.populateTransaction.count()
-        accountExecFromEntryPoint = await simpleAccount.populateTransaction.execute(counter.address, 0, count.data!)
+        accountExecFromEntryPoint = await account.populateTransaction.execute(counter.address, 0, count.data!)
       })
 
       it('should revert on signature failure', async () => {
         // wallet-reported signature failure should revert in handleOps
         const wrongOwner = createAccountOwner()
         const op = await fillSignAndPack({
-          sender: simpleAccount.address
+          sender: account.address
         }, wrongOwner, entryPoint)
         const beneficiaryAddress = createAddress()
         await expect(entryPoint.estimateGas.handleOps([op], beneficiaryAddress)).to.revertedWith('AA24 signature error')
@@ -492,16 +470,16 @@ describe('EntryPoint', function () {
         const maxPriorityFeePerGas = 1
         let callData: string
         let nonce: number
-        let testPaymasterWithPostOp: TestPaymasterWithPostOp
+        let paymaster: TestPaymasterWithPostOp
         let minCallGas: number
 
         async function createUserOpWithGas (vgl: number, pmVgl: number, cgl: number): Promise<UserOperation> {
           return fillAndSign({
-            sender: simpleAccount.address,
+            sender: account.address,
             nonce,
             callData,
             callGasLimit: cgl,
-            paymaster: pmVgl > 0 ? testPaymasterWithPostOp.address : undefined,
+            paymaster: pmVgl > 0 ? paymaster.address : undefined,
             paymasterVerificationGasLimit: pmVgl > 0 ? pmVgl : undefined,
             maxFeePerGas,
             maxPriorityFeePerGas,
@@ -512,11 +490,11 @@ describe('EntryPoint', function () {
         this.timeout(50000)
         before(async () => {
           const execCount = counter.interface.encodeFunctionData('count')
-          callData = simpleAccount.interface.encodeFunctionData('execute', [counter.address, 0, execCount])
-          nonce = (await simpleAccount.getNonce()).toNumber()
-          testPaymasterWithPostOp = await new TestPaymasterWithPostOp__factory(ethersSigner).deploy(entryPoint.address)
-          await entryPoint.depositTo(testPaymasterWithPostOp.address, { value: parseEther('1') })
-          await entryPoint.depositTo(simpleAccount.address, { value: parseEther('1') })
+          callData = account.interface.encodeFunctionData('execute', [counter.address, 0, execCount])
+          nonce = (await account.getNonce()).toNumber()
+          paymaster = await new TestPaymasterWithPostOp__factory(ethersSigner).deploy(entryPoint.address)
+          await entryPoint.depositTo(paymaster.address, { value: parseEther('1') })
+          await entryPoint.depositTo(account.address, { value: parseEther('1') })
 
           // find minimum callGasLimit:
           minCallGas = await findUserOpWithMin(async (cgl: number) => createUserOpWithGas(5e5, 0, cgl), true, entryPoint, 1, 100000, 2)
@@ -531,14 +509,12 @@ describe('EntryPoint', function () {
         })
 
         it('without paymaster', async function () {
-          const vgl = await findUserOpWithMin(async (vgl: number) => createUserOpWithGas(vgl, 0, minCallGas), false, entryPoint, 5000,
-            100000, 2)
+          const vgl = await findUserOpWithMin(async (vgl: number) => createUserOpWithGas(vgl, 0, minCallGas), false, entryPoint, 5000, 100000, 2)
 
-          const current = await counter.counters(simpleAccount.address)
+          const current = await counter.counters(account.address)
           // expect calldata to revert below minGas:
           const beneficiaryBalance = await ethers.provider.getBalance(beneficiary)
-          const rcpt = await entryPoint.handleOps([packUserOp(await createUserOpWithGas(vgl - 1, 0, minCallGas))], beneficiary).then(
-            async r => r.wait())
+          const rcpt = await entryPoint.handleOps([packUserOp(await createUserOpWithGas(vgl - 1, 0, minCallGas))], beneficiary).then(async r => r.wait())
           expect(rcpt.events?.map(ev => ev.event)).to.eql([
             'BeforeExecution',
             'UserOperationPrefundTooLow',
@@ -546,60 +522,26 @@ describe('EntryPoint', function () {
           const userOpEvent = rcpt.events?.find(e => e.event === 'UserOperationEvent') as UserOperationEventEvent
           const collected = (await ethers.provider.getBalance(beneficiary)).sub(beneficiaryBalance)
           expect(userOpEvent.args.actualGasCost).to.equal(collected)
-          expect(await counter.counters(simpleAccount.address)).to.eql(current, 'should revert account with prefund too low')
+          expect(await counter.counters(account.address)).to.eql(current, 'should revert account with prefund too low')
           expect(userOpEvent.args.success).to.eql(false)
         })
 
-        it('should expose the currentUserOpHash to the execution', async function () {
-          const testCurrentUserOpHash = await new TestCurrentUserOpHash__factory(ethersSigner).deploy()
-          const innerCallData = testCurrentUserOpHash.interface.encodeFunctionData('getCurrentUserOpHashFromEntryPoint', [entryPoint.address])
-          const callData = simpleAccount.interface.encodeFunctionData('execute', [testCurrentUserOpHash.address, 0, innerCallData])
-          const userOp1 = await fillAndSign({
-            sender: simpleAccount.address,
-            nonce,
-            callData,
-            callGasLimit: 1000000,
-            maxFeePerGas,
-            maxPriorityFeePerGas,
-            verificationGasLimit: 1000000
-          }, accountOwner, entryPoint)
-          const userOp2 = await fillAndSign({
-            sender: simpleAccount.address,
-            nonce: nonce + 1,
-            callData,
-            callGasLimit: 1000000,
-            maxFeePerGas,
-            maxPriorityFeePerGas,
-            verificationGasLimit: 1000000
-          }, accountOwner, entryPoint)
-          const result = await entryPoint.handleOps([packUserOp(userOp1), packUserOp(userOp2)], beneficiary)
-          const receipt = await result.wait()
-          expect(receipt.status).to.equal(1, 'handleOps failed')
-          await expect(result).to.emit(testCurrentUserOpHash, 'GotCurrentUserOpHash').withArgs(0, getUserOpHash(userOp1, entryPoint.address, chainId))
-          await expect(result).to.emit(testCurrentUserOpHash, 'GotCurrentUserOpHash').withArgs(1, getUserOpHash(userOp2, entryPoint.address, chainId))
-        })
-
         it('with paymaster', async function () {
-          const current = await counter.counters(simpleAccount.address)
+          const current = await counter.counters(account.address)
 
-          const minVerGas = await findUserOpWithMin(async (vgl: number) => createUserOpWithGas(vgl, 1e5, minCallGas), false, entryPoint,
-            5000, 100000, 2)
-          const minPmVerGas = await findUserOpWithMin(async (pmVgl: number) => createUserOpWithGas(minVerGas, pmVgl, minCallGas), false,
-            entryPoint, 1, 100000, 2)
+          const minVerGas = await findUserOpWithMin(async (vgl: number) => createUserOpWithGas(vgl, 1e5, minCallGas), false, entryPoint, 5000, 100000, 2)
+          const minPmVerGas = await findUserOpWithMin(async (pmVgl: number) => createUserOpWithGas(minVerGas, pmVgl, minCallGas), false, entryPoint, 1, 100000, 2)
 
           const beneficiaryBalance = await ethers.provider.getBalance(beneficiary)
-          const rcpt = await entryPoint.handleOps([packUserOp(await createUserOpWithGas(minVerGas, minPmVerGas - 1, minCallGas))],
-            beneficiary)
+          const rcpt = await entryPoint.handleOps([packUserOp(await createUserOpWithGas(minVerGas, minPmVerGas - 1, minCallGas))], beneficiary)
             .then(async r => r.wait())
-            .catch((e: Error) => {
-              throw new Error(decodeRevertReason(e, false) as any)
-            })
+            .catch((e: Error) => { throw new Error(decodeRevertReason(e, false) as any) })
           expect(rcpt.events?.map(ev => ev.event)).to.eql([
             'BeforeExecution',
             'PostOpRevertReason',
             'UserOperationPrefundTooLow',
             'UserOperationEvent'])
-          expect(await counter.counters(simpleAccount.address)).to.eql(current, 'should revert account with prefund too low')
+          expect(await counter.counters(account.address)).to.eql(current, 'should revert account with prefund too low')
           const userOpEvent = rcpt.events?.find(e => e.event === 'UserOperationEvent') as UserOperationEventEvent
           const collected = (await ethers.provider.getBalance(beneficiary)).sub(beneficiaryBalance)
           expect(userOpEvent.args.actualGasCost).to.equal(collected)
@@ -609,15 +551,15 @@ describe('EntryPoint', function () {
 
       it('account should pay for tx', async function () {
         const op = await fillSignAndPack({
-          sender: simpleAccount.address,
+          sender: account.address,
           callData: accountExecFromEntryPoint.data,
           verificationGasLimit: 1e6,
           callGasLimit: 1e6
         }, accountOwner, entryPoint)
         const beneficiaryAddress = createAddress()
-        const countBefore = await counter.counters(simpleAccount.address)
+        const countBefore = await counter.counters(account.address)
         // for estimateGas, must specify maxFeePerGas, otherwise our gas check fails
-        debug('  == est gas=', await entryPoint.estimateGas.handleOps([op], beneficiaryAddress, { maxFeePerGas: 1e9 }).then(tostr))
+        console.log('  == est gas=', await entryPoint.estimateGas.handleOps([op], beneficiaryAddress, { maxFeePerGas: 1e9 }).then(tostr))
 
         // must specify at least on of maxFeePerGas, gasLimit
         // (gasLimit, to prevent estimateGas to fail on missing maxFeePerGas, see above..)
@@ -626,8 +568,9 @@ describe('EntryPoint', function () {
           gasLimit: 1e7
         }).then(async t => await t.wait())
 
-        const countAfter = await counter.counters(simpleAccount.address)
+        const countAfter = await counter.counters(account.address)
         expect(countAfter.toNumber()).to.equal(countBefore.toNumber() + 1)
+        console.log('rcpt.gasUsed=', rcpt.gasUsed.toString(), rcpt.transactionHash)
 
         await calcGasUsage(rcpt, entryPoint, beneficiaryAddress)
       })
@@ -638,17 +581,18 @@ describe('EntryPoint', function () {
         }
         const iterations = 45
         const count = await counter.populateTransaction.gasWaster(iterations, '')
-        const accountExec = await simpleAccount.populateTransaction.execute(counter.address, 0, count.data!)
+        const accountExec = await account.populateTransaction.execute(counter.address, 0, count.data!)
         const op = await fillSignAndPack({
-          sender: simpleAccount.address,
+          sender: account.address,
           callData: accountExec.data,
           verificationGasLimit: 1e5,
           callGasLimit: 11e5
         }, accountOwner, entryPoint)
         const beneficiaryAddress = createAddress()
         const offsetBefore = await counter.offset()
+        console.log('  == offset before', offsetBefore)
         // for estimateGas, must specify maxFeePerGas, otherwise our gas check fails
-        debug('  == est gas=', await entryPoint.estimateGas.handleOps([op], beneficiaryAddress, { maxFeePerGas: 1e9 }).then(tostr))
+        console.log('  == est gas=', await entryPoint.estimateGas.handleOps([op], beneficiaryAddress, { maxFeePerGas: 1e9 }).then(tostr))
 
         // must specify at least on of maxFeePerGas, gasLimit
         // (gasLimit, to prevent estimateGas to fail on missing maxFeePerGas, see above..)
@@ -657,31 +601,32 @@ describe('EntryPoint', function () {
           gasLimit: 13e5
         }).then(async t => await t.wait())
 
-        debug('rcpt.gasUsed=', rcpt.gasUsed.toString(), rcpt.transactionHash)
+        console.log('rcpt.gasUsed=', rcpt.gasUsed.toString(), rcpt.transactionHash)
         await calcGasUsage(rcpt, entryPoint, beneficiaryAddress)
 
         // check that the state of the counter contract is updated
         // this ensures that the `callGasLimit` is high enough
         // therefore this value can be used as a reference in the test below
+        console.log('  == offset after', await counter.offset())
         expect(await counter.offset()).to.equal(offsetBefore.add(iterations))
       })
 
       it('account should not pay if too low gas limit was set', async function () {
         const iterations = 45
         const count = await counter.populateTransaction.gasWaster(iterations, '')
-        const accountExec = await simpleAccount.populateTransaction.execute(counter.address, 0, count.data!)
+        const accountExec = await account.populateTransaction.execute(counter.address, 0, count.data!)
         const op = await fillSignAndPack({
-          sender: simpleAccount.address,
+          sender: account.address,
           callData: accountExec.data,
           verificationGasLimit: 1e5,
           callGasLimit: 11e5
         }, accountOwner, entryPoint)
-        const inititalAccountBalance = await getBalance(simpleAccount.address)
+        const inititalAccountBalance = await getBalance(account.address)
         const beneficiaryAddress = createAddress()
         const offsetBefore = await counter.offset()
-        debug('  == offset before', offsetBefore)
+        console.log('  == offset before', offsetBefore)
         // for estimateGas, must specify maxFeePerGas, otherwise our gas check fails
-        debug('  == est gas=', await entryPoint.estimateGas.handleOps([op], beneficiaryAddress, { maxFeePerGas: 1e9 }).then(tostr))
+        console.log('  == est gas=', await entryPoint.estimateGas.handleOps([op], beneficiaryAddress, { maxFeePerGas: 1e9 }).then(tostr))
 
         // must specify at least on of maxFeePerGas, gasLimit
         // (gasLimit, to prevent estimateGas to fail on missing maxFeePerGas, see above..)
@@ -692,77 +637,30 @@ describe('EntryPoint', function () {
         })).to.revertedWith('AA95 out of gas')
 
         // Make sure that the user did not pay for the transaction
-        expect(await getBalance(simpleAccount.address)).to.eq(inititalAccountBalance)
+        expect(await getBalance(account.address)).to.eq(inititalAccountBalance)
       })
 
-      it('should fail with AA20 if account not deployed', async () => {
-        const userop = await fillUserOp({
-          sender: createAddress(),
-          nonce: 0
-        }, entryPoint)
-        const beneficiary = createAddress()
-        await expect(entryPoint.handleOps([packUserOp(userop)], beneficiary)).to.revertedWith('AA20 account not deployed')
-      })
-
-      it('should fail with AA23 if account reverts', async () => {
-        const userop = await fillUserOp({
-          sender: entryPoint.address, // existing but not a real account
-          nonce: 0
-        }, entryPoint)
-        const beneficiary = createAddress()
-        await expect(entryPoint.handleOps([packUserOp(userop)], beneficiary).catch(rethrow())).to.be
-          .revertedWith('FailedOpWithRevert(0,"AA23 reverted",0x)')
-      })
-
-      it('should fail with AA23 and original error if account reverts', async () => {
-        // deploy an account with broken entrypoint, so it always reverts with "not from EntryPoint"
-        const incorrectEntryPointAddress = createAddress()
-        const revertingAccount = await new SimpleAccount__factory(ethersSigner).deploy(incorrectEntryPointAddress)
-        const userop = await fillUserOp({
-          sender: revertingAccount.address,
-          nonce: 0
-        }, entryPoint)
-        const beneficiary = createAddress()
-        await expect(entryPoint.handleOps([packUserOp(userop)], beneficiary).catch(rethrow())).to.be
-          .revertedWith(`FailedOpWithRevert(0,"AA23 reverted",NotFromEntryPoint(${entryPoint.address},${revertingAccount.address},${incorrectEntryPointAddress}))`)
-      })
-
-      it('account should pay a penalty for unused gas only above threshold', async function () {
+      it('account should pay a penalty for requiring too much gas and leaving it unused', async function () {
         if (process.env.COVERAGE != null) {
           return
         }
         const iterations = 10
         const count = await counter.populateTransaction.gasWaster(iterations, '')
-        const accountExec = await simpleAccount.populateTransaction.execute(counter.address, 0, count.data!)
+        const accountExec = await account.populateTransaction.execute(counter.address, 0, count.data!)
+        const callGasLimit = await ethersSigner.provider.estimateGas({
+          from: entryPoint.address,
+          to: account.address,
+          data: accountExec.data
+        })
+        // expect(callGasLimit.toNumber()).to.be.closeTo(270000, 10000)
         const beneficiaryAddress = createAddress()
 
         // "warmup" userop, for better gas calculation, below
-        await entryPoint.handleOps(
-          [await fillSignAndPack({
-            sender: simpleAccount.address,
-            callData: accountExec.data
-          }, accountOwner, entryPoint)],
-          beneficiaryAddress)
-        await entryPoint.handleOps(
-          [await fillSignAndPack({
-            sender: simpleAccount.address,
-            callData: accountExec.data
-          }, accountOwner, entryPoint)],
-          beneficiaryAddress)
+        await entryPoint.handleOps([await fillSignAndPack({ sender: account.address, callData: accountExec.data }, accountOwner, entryPoint)], beneficiaryAddress)
+        await entryPoint.handleOps([await fillSignAndPack({ sender: account.address, callData: accountExec.data }, accountOwner, entryPoint)], beneficiaryAddress)
 
-        let callGasLimit = await ethersSigner.provider.estimateGas({
-          from: entryPoint.address,
-          to: simpleAccount.address,
-          data: accountExec.data
-        })
-        // TODO: fix; for some reason when switched to solhint 6 and custom errors,
-        //       the gas estimation became too high and triggerred the penalty immediately.
-        callGasLimit = callGasLimit.sub(4000)
-        const snap = await ethers.provider.send('evm_snapshot', [])
-
-        // First send a userOp with the estimated callGasLimit it needs
         const op1 = await fillSignAndPack({
-          sender: simpleAccount.address,
+          sender: account.address,
           callData: accountExec.data,
           verificationGasLimit: 1e5,
           callGasLimit: callGasLimit
@@ -770,77 +668,74 @@ describe('EntryPoint', function () {
 
         const rcpt1 = await entryPoint.handleOps([op1], beneficiaryAddress, {
           maxFeePerGas: 1e9,
-          gasLimit: 2e7
+          gasLimit: 20000000
         }).then(async t => await t.wait())
         const logs1 = await entryPoint.queryFilter(entryPoint.filters.UserOperationEvent(), rcpt1.blockHash)
         expect(logs1[0].args.success).to.be.true
 
         const gasUsed1 = logs1[0].args.actualGasUsed.toNumber()
-
-        await ethers.provider.send('evm_revert', [snap])
-
-        // Second, sending a userOp with slightly below PENALTY_GAS_THRESHOLD (shouldn't penalize)
-        let callGasLimitWithUnusedGas = callGasLimit.add(PENALTY_GAS_THRESHOLD / 10)
+        const veryBigCallGasLimit = 10000000
         const op2 = await fillSignAndPack({
-          sender: simpleAccount.address,
+          sender: account.address,
           callData: accountExec.data,
           verificationGasLimit: 1e5,
-          callGasLimit: callGasLimitWithUnusedGas
+          callGasLimit: veryBigCallGasLimit
         }, accountOwner, entryPoint)
         const rcpt2 = await entryPoint.handleOps([op2], beneficiaryAddress, {
           maxFeePerGas: 1e9,
-          gasLimit: 2e7
+          gasLimit: 20000000
         }).then(async t => await t.wait())
         const logs2 = await entryPoint.queryFilter(entryPoint.filters.UserOperationEvent(), rcpt2.blockHash)
 
         const gasUsed2 = logs2[0].args.actualGasUsed.toNumber()
 
-        let expectedGasPenalty = 0
-        let actualGasPenalty = gasUsed2 - gasUsed1
+        // we cannot access internal transaction state, so we have to rely on two separate transactions for estimation
+        // assuming 10% penalty is charged
+        const expectedGasPenalty = (veryBigCallGasLimit - callGasLimit.toNumber()) * 0.1
+        const actualGasPenalty = gasUsed2 - gasUsed1
 
-        expect(actualGasPenalty).to.be.eq(expectedGasPenalty)
+        console.log(actualGasPenalty / expectedGasPenalty)
+        expect(actualGasPenalty).to.be.closeTo(expectedGasPenalty, expectedGasPenalty * 0.001)
+      })
 
-        await ethers.provider.send('evm_revert', [snap])
-
-        // Third, sending a userOp with unused execution gas more than PENALTY_GAS_THRESHOLD
-
-        callGasLimitWithUnusedGas = callGasLimit.add(PENALTY_GAS_THRESHOLD * 100)
-        const op3 = await fillSignAndPack({
-          sender: simpleAccount.address,
-          callData: accountExec.data,
-          verificationGasLimit: 1e5,
-          callGasLimit: callGasLimitWithUnusedGas
+      it('legacy mode (maxPriorityFee==maxFeePerGas) should not use "basefee" opcode', async function () {
+        const op = await fillSignAndPack({
+          sender: account.address,
+          callData: accountExecFromEntryPoint.data,
+          maxPriorityFeePerGas: 10e9,
+          maxFeePerGas: 10e9,
+          verificationGasLimit: 1e6,
+          callGasLimit: 1e6
         }, accountOwner, entryPoint)
-        const rcpt3 = await entryPoint.handleOps([op3], beneficiaryAddress, {
+        const beneficiaryAddress = createAddress()
+
+        // (gasLimit, to prevent estimateGas to fail on missing maxFeePerGas, see above..)
+        const rcpt = await entryPoint.handleOps([op], beneficiaryAddress, {
           maxFeePerGas: 1e9,
-          gasLimit: 2e7
+          gasLimit: 1e7
         }).then(async t => await t.wait())
-        const logs3 = await entryPoint.queryFilter(entryPoint.filters.UserOperationEvent(), rcpt3.blockHash)
 
-        const gasUsed3 = logs3[0].args.actualGasUsed.toNumber()
-
-        expectedGasPenalty = (callGasLimitWithUnusedGas.toNumber() - callGasLimit.toNumber()) * PENALTY_PERCENTAGE / 100
-        actualGasPenalty = gasUsed3 - gasUsed1
-
-        expect(actualGasPenalty).to.be.closeTo(expectedGasPenalty, expectedGasPenalty * 0.01)
+        const ops = await debugTransaction(rcpt.transactionHash).then(tx => tx.structLogs.map(op => op.op))
+        expect(ops).to.include('GAS')
+        expect(ops).to.not.include('BASEFEE')
       })
 
       it('if account has a deposit, it should use it to pay', async function () {
-        await simpleAccount.addDeposit({ value: ONE_ETH })
+        await account.addDeposit({ value: ONE_ETH })
         const op = await fillSignAndPack({
-          sender: simpleAccount.address,
+          sender: account.address,
           callData: accountExecFromEntryPoint.data,
           verificationGasLimit: 1e6,
           callGasLimit: 1e6
         }, accountOwner, entryPoint)
         const beneficiaryAddress = createAddress()
 
-        const countBefore = await counter.counters(simpleAccount.address)
+        const countBefore = await counter.counters(account.address)
         // for estimateGas, must specify maxFeePerGas, otherwise our gas check fails
-        debug('  == est gas=', await entryPoint.estimateGas.handleOps([op], beneficiaryAddress, { maxFeePerGas: 1e9 }).then(tostr))
+        console.log('  == est gas=', await entryPoint.estimateGas.handleOps([op], beneficiaryAddress, { maxFeePerGas: 1e9 }).then(tostr))
 
-        const balBefore = await getBalance(simpleAccount.address)
-        const depositBefore = await entryPoint.balanceOf(simpleAccount.address)
+        const balBefore = await getBalance(account.address)
+        const depositBefore = await entryPoint.balanceOf(account.address)
         // must specify at least one of maxFeePerGas, gasLimit
         // (gasLimit, to prevent estimateGas to fail on missing maxFeePerGas, see above..)
         const rcpt = await entryPoint.handleOps([op], beneficiaryAddress, {
@@ -848,12 +743,12 @@ describe('EntryPoint', function () {
           gasLimit: 1e7
         }).then(async t => await t.wait())
 
-        const countAfter = await counter.counters(simpleAccount.address)
+        const countAfter = await counter.counters(account.address)
         expect(countAfter.toNumber()).to.equal(countBefore.toNumber() + 1)
-        debug('rcpt.gasUsed=', rcpt.gasUsed.toString(), rcpt.transactionHash)
+        console.log('rcpt.gasUsed=', rcpt.gasUsed.toString(), rcpt.transactionHash)
 
-        const balAfter = await getBalance(simpleAccount.address)
-        const depositAfter = await entryPoint.balanceOf(simpleAccount.address)
+        const balAfter = await getBalance(account.address)
+        const depositAfter = await entryPoint.balanceOf(account.address)
         expect(balAfter).to.equal(balBefore, 'should pay from stake, not balance')
         const depositUsed = depositBefore.sub(depositAfter)
         expect(await ethers.provider.getBalance(beneficiaryAddress)).to.equal(depositUsed)
@@ -863,7 +758,7 @@ describe('EntryPoint', function () {
 
       it('should pay for reverted tx', async () => {
         const op = await fillSignAndPack({
-          sender: simpleAccount.address,
+          sender: account.address,
           callData: '0xdeadface',
           verificationGasLimit: 1e6,
           callGasLimit: 1e6
@@ -884,34 +779,54 @@ describe('EntryPoint', function () {
         const beneficiaryAddress = createAddress()
 
         const op = await fillSignAndPack({
-          sender: simpleAccount.address,
+          sender: account.address,
           callData: accountExecFromEntryPoint.data
         }, accountOwner, entryPoint)
 
-        const countBefore = await counter.counters(simpleAccount.address)
+        const countBefore = await counter.counters(account.address)
         const rcpt = await entryPoint.handleOps([op], beneficiaryAddress, {
           gasLimit: 1e7
         }).then(async t => await t.wait())
-        const countAfter = await counter.counters(simpleAccount.address)
+        const countAfter = await counter.counters(account.address)
         expect(countAfter.toNumber()).to.equal(countBefore.toNumber() + 1)
 
-        debug('rcpt.gasUsed=', rcpt.gasUsed.toString(), rcpt.transactionHash)
+        console.log('rcpt.gasUsed=', rcpt.gasUsed.toString(), rcpt.transactionHash)
         await calcGasUsage(rcpt, entryPoint, beneficiaryAddress)
       })
 
+      it('should fail to call recursively into handleOps', async () => {
+        const beneficiaryAddress = createAddress()
+
+        const callHandleOps = entryPoint.interface.encodeFunctionData('handleOps', [[], beneficiaryAddress])
+        const execHandlePost = account.interface.encodeFunctionData('execute', [entryPoint.address, 0, callHandleOps])
+        const op = await fillSignAndPack({
+          sender: account.address,
+          callData: execHandlePost
+        }, accountOwner, entryPoint)
+
+        const rcpt = await entryPoint.handleOps([op], beneficiaryAddress, {
+          gasLimit: 1e7
+        }).then(async r => r.wait())
+
+        const error = rcpt.events?.find(ev => ev.event === 'UserOperationRevertReason')
+        // console.log(rcpt.events!.map(e => ({ ev: e.event, ...objdump(e.args!) })))
+
+        expect(decodeRevertReason(error?.args?.revertReason)).to.eql('ReentrancyGuardReentrantCall()', 'execution of handleOps inside a UserOp should revert')
+      })
       it('should report failure on insufficient verificationGas after creation', async () => {
         const op0 = await fillSignAndPack({
-          sender: simpleAccount.address,
+          sender: account.address,
           verificationGasLimit: 5e5
         }, accountOwner, entryPoint)
         // must succeed with enough verification gas
-        await entryPoint.handleOps([op0], createAddress())
+        await simulateValidation(op0, entryPoint.address)
 
         const op1 = await fillSignAndPack({
-          sender: simpleAccount.address,
+          sender: account.address,
           verificationGasLimit: 10000
         }, accountOwner, entryPoint)
-        await expect(entryPoint.handleOps([op1], createAddress())).to.revertedWith('AA23 reverted')
+        await expect(simulateValidation(op1, entryPoint.address))
+          .to.revertedWith('AA23 reverted')
       })
     })
 
@@ -919,19 +834,9 @@ describe('EntryPoint', function () {
       let createOp: PackedUserOperation
       const beneficiaryAddress = createAddress() // 1
 
-      it('should reject create if SenderCreator not called from EntryPoint', async () => {
-        const senderCreatorAddress = await entryPoint.senderCreator()
-        const senderCreator = SenderCreator__factory.connect(senderCreatorAddress, ethersSigner)
-        const ethersSignerAddress = await ethersSigner.getAddress()
-        await expect(
-          senderCreator.createSender('0xdeadbeef', { gasLimit: 1000000 })
-        ).to.be.revertedWith(`NotFromEntryPoint("${ethersSignerAddress}", "${senderCreator.address}", "${entryPoint.address}")`)
-      })
-
       it('should reject create if sender address is wrong', async () => {
         const op = await fillSignAndPack({
-          factory: simpleAccountFactory.address,
-          factoryData: getAccountFactoryData(accountOwner.address, simpleAccountFactory),
+          initCode: getAccountInitCode(accountOwner.address, simpleAccountFactory),
           verificationGasLimit: 2e6,
           sender: '0x'.padEnd(42, '1')
         }, accountOwner, entryPoint)
@@ -943,8 +848,7 @@ describe('EntryPoint', function () {
 
       it('should reject create if account not funded', async () => {
         const op = await fillSignAndPack({
-          factory: simpleAccountFactory.address,
-          factoryData: getAccountFactoryData(accountOwner.address, simpleAccountFactory, 100),
+          initCode: getAccountInitCode(accountOwner.address, simpleAccountFactory, 100),
           verificationGasLimit: 2e6
         }, accountOwner, entryPoint)
 
@@ -963,8 +867,7 @@ describe('EntryPoint', function () {
         const preAddr = await getAccountAddress(accountOwner.address, simpleAccountFactory, salt)
         await fund(preAddr)
         createOp = await fillSignAndPack({
-          factory: simpleAccountFactory.address,
-          factoryData: getAccountFactoryData(accountOwner.address, simpleAccountFactory, salt),
+          initCode: getAccountInitCode(accountOwner.address, simpleAccountFactory, salt),
           callGasLimit: 1e6,
           verificationGasLimit: 2e6
 
@@ -977,37 +880,21 @@ describe('EntryPoint', function () {
         const rcpt = await ret.wait()
         const hash = await entryPoint.getUserOpHash(createOp)
         await expect(ret).to.emit(entryPoint, 'AccountDeployed')
-          // eslint-disable-next-line @typescript-eslint/no-base-to-string
+        // eslint-disable-next-line @typescript-eslint/no-base-to-string
           .withArgs(hash, createOp.sender, toChecksumAddress(createOp.initCode.toString().slice(0, 42)), AddressZero)
 
         await calcGasUsage(rcpt!, entryPoint, beneficiaryAddress)
       })
 
-      it('should accept and ignore initCode if account already created', async function () {
-        const salt = 20
-        const sender = await getAccountAddress(accountOwner.address, simpleAccountFactory, salt)
-        const factoryData = getAccountFactoryData(accountOwner.address, simpleAccountFactory, salt)
-        let code = await ethers.provider.getCode(sender)
-        expect(code).to.not.equal('0x')
-        const createOp = await fillSignAndPack({
-          sender,
-          factory: simpleAccountFactory.address,
-          factoryData,
-          callGasLimit: 1e6,
-          verificationGasLimit: 2e6
-        }, accountOwner, entryPoint)
-        code = await ethers.provider.getCode(sender)
-        expect(code).to.not.equal('0x')
+      it('should reject if account already created', async function () {
+        const preAddr = await getAccountAddress(accountOwner.address, simpleAccountFactory)
+        if (await ethers.provider.getCode(preAddr).then(x => x.length) === 2) {
+          this.skip()
+        }
 
-        const hash = await entryPoint.getUserOpHash(createOp)
-        // eslint-disable-next-line @typescript-eslint/no-base-to-string
-        const factoryAddress = toChecksumAddress(createOp.initCode.toString().slice(0, 42))
-        await expect(entryPoint.handleOps([createOp], beneficiaryAddress, {
+        await expect(entryPoint.callStatic.handleOps([createOp], beneficiaryAddress, {
           gasLimit: 1e7
-        }))
-          .to
-          .emit(entryPoint, 'IgnoredInitCode')
-          .withArgs(hash, createOp.sender, factoryAddress)
+        })).to.revertedWith('sender already constructed')
       })
     })
 
@@ -1017,11 +904,11 @@ describe('EntryPoint', function () {
         return
       }
       /**
-       * attempt a batch:
-       * 1. create account1 + "initialize" (by calling counter.count())
-       * 2. account2.exec(counter.count()
-       *    (account created in advance)
-       */
+             * attempt a batch:
+             * 1. create account1 + "initialize" (by calling counter.count())
+             * 2. account2.exec(counter.count()
+             *    (account created in advance)
+             */
       let counter: TestCounter
       let accountExecCounterFromEntryPoint: PopulatedTransaction
       const beneficiaryAddress = createAddress()
@@ -1033,15 +920,14 @@ describe('EntryPoint', function () {
       before('before', async () => {
         counter = await new TestCounter__factory(ethersSigner).deploy()
         const count = await counter.populateTransaction.count()
-        accountExecCounterFromEntryPoint = await simpleAccount.populateTransaction.execute(counter.address, 0, count.data!)
+        accountExecCounterFromEntryPoint = await account.populateTransaction.execute(counter.address, 0, count.data!)
         account1 = await getAccountAddress(accountOwner1.address, simpleAccountFactory);
         ({ proxy: account2 } = await createAccount(ethersSigner, await accountOwner2.getAddress(), entryPoint.address))
         await fund(account1)
         await fund(account2.address)
         // execute and increment counter
         const op1 = await fillSignAndPack({
-          factory: simpleAccountFactory.address,
-          factoryData: getAccountFactoryData(accountOwner1.address, simpleAccountFactory),
+          initCode: getAccountInitCode(accountOwner1.address, simpleAccountFactory),
           callData: accountExecCounterFromEntryPoint.data,
           callGasLimit: 2e6,
           verificationGasLimit: 2e6
@@ -1054,12 +940,11 @@ describe('EntryPoint', function () {
           verificationGasLimit: 76000
         }, accountOwner2, entryPoint)
 
-        // verify it passes
-        await entryPoint.callStatic.handleOps([op2], beneficiaryAddress)
+        await simulateValidation(op2, entryPoint.address)
 
         await fund(op1.sender)
         await fund(account2.address)
-        await entryPoint.handleOps([op1, op2], beneficiaryAddress).catch((rethrow())).then(async r => r!.wait())
+        await entryPoint.handleOps([op1!, op2], beneficiaryAddress).catch((rethrow())).then(async r => r!.wait())
         // console.log(ret.events!.map(e=>({ev:e.event, ...objdump(e.args!)})))
       })
       it('should execute', async () => {
@@ -1127,7 +1012,7 @@ describe('EntryPoint', function () {
           aggregator: address1,
           signature: sig
         }], beneficiaryAddress).catch(e => e.reason))
-          .to.match(/SignatureValidationFailed/)
+          .to.match(/invalid aggregator/)
         // (different error in coverage mode (because of different solidity settings)
       })
 
@@ -1161,7 +1046,7 @@ describe('EntryPoint', function () {
           sender: aggAccount3.address
         }, accountOwner, entryPoint)
         const userOp_noAgg = await fillSignAndPack({
-          sender: simpleAccount.address
+          sender: account.address
         }, accountOwner, entryPoint)
 
         // extract signature from userOps, and create aggregated signature
@@ -1198,13 +1083,14 @@ describe('EntryPoint', function () {
         }).filter(ev => ev != null)
         // expected "SignatureAggregatorChanged" before every switch of aggregator
         expect(events).to.eql([
-          `agg(${aggregator.address})`,
-          `userOp(${userOp1.sender})`,
-          `userOp(${userOp2.sender})`,
-          `agg(${aggregator3.address})`,
-          `userOp(${userOp_agg3.sender})`,
-          `agg(${AddressZero})`,
-          `userOp(${userOp_noAgg.sender})`
+                    `agg(${aggregator.address})`,
+                    `userOp(${userOp1.sender})`,
+                    `userOp(${userOp2.sender})`,
+                    `agg(${aggregator3.address})`,
+                    `userOp(${userOp_agg3.sender})`,
+                    `agg(${AddressZero})`,
+                    `userOp(${userOp_noAgg.sender})`,
+                    `agg(${AddressZero})`
         ])
       })
 
@@ -1223,18 +1109,16 @@ describe('EntryPoint', function () {
         })
 
         context('create account', () => {
-          // todo: rename to 'factoryData'
           let initCode: BytesLike
           let addr: string
           let userOp: PackedUserOperation
           before(async () => {
             const factory = await new TestAggregatedAccountFactory__factory(ethersSigner).deploy(entryPoint.address, aggregator.address)
-            initCode = await getAggregatedAccountFactoryData(entryPoint.address, factory)
-            addr = await entryPoint.callStatic.getSenderAddress(hexConcat([factory.address, initCode])).catch(e => e.errorArgs.sender)
+            initCode = await getAggregatedAccountInitCode(entryPoint.address, factory)
+            addr = await entryPoint.callStatic.getSenderAddress(initCode).catch(e => e.errorArgs.sender)
             await ethersSigner.sendTransaction({ to: addr, value: parseEther('0.1') })
             userOp = await fillSignAndPack({
-              factory: factory.address,
-              factoryData: initCode
+              initCode
             }, accountOwner, entryPoint)
           })
           it('simulateValidation should return aggregator and its stake', async () => {
@@ -1258,59 +1142,43 @@ describe('EntryPoint', function () {
     })
 
     describe('with paymaster (account with no eth)', () => {
-      let testPaymasterAcceptAll: TestPaymasterAcceptAll
-      let testPaymasterWithPostOp: TestPaymasterWithPostOp
-      let testCounter: TestCounter
+      let paymaster: TestPaymasterAcceptAll
+      let counter: TestCounter
       let accountExecFromEntryPoint: PopulatedTransaction
       const account2Owner = createAccountOwner()
-      const beneficiaryAddress = createAddress()
 
-      beforeEach(async () => {
-        testPaymasterAcceptAll = await new TestPaymasterAcceptAll__factory(ethersSigner).deploy(entryPoint.address)
-        testPaymasterWithPostOp = await new TestPaymasterWithPostOp__factory(ethersSigner).deploy(entryPoint.address)
-        await testPaymasterAcceptAll.addStake(globalUnstakeDelaySec, { value: paymasterStake })
-        testCounter = await new TestCounter__factory(ethersSigner).deploy()
-        const count = await testCounter.populateTransaction.count()
-        accountExecFromEntryPoint = await simpleAccount.populateTransaction.execute(testCounter.address, 0, count.data!)
+      before(async () => {
+        paymaster = await new TestPaymasterAcceptAll__factory(ethersSigner).deploy(entryPoint.address)
+        await paymaster.addStake(globalUnstakeDelaySec, { value: paymasterStake })
+        counter = await new TestCounter__factory(ethersSigner).deploy()
+        const count = await counter.populateTransaction.count()
+        accountExecFromEntryPoint = await account.populateTransaction.execute(counter.address, 0, count.data!)
       })
 
-      it('handleOps should fail with zero-address paymaster', async () => {
-        const op = await fillSignAndPack({
-          callData: accountExecFromEntryPoint.data,
-          factory: simpleAccountFactory.address,
-          factoryData: getAccountFactoryData(account2Owner.address, simpleAccountFactory),
-          verificationGasLimit: 3e6,
-          callGasLimit: 1e6
-        }, account2Owner, entryPoint)
-        op.paymasterAndData = AddressZero.padEnd(200, '0')
-        await expect(entryPoint.handleOps([op], beneficiaryAddress)).to.revertedWith('InvalidPaymaster("0x0000000000000000000000000000000000000000")')
-      })
       it('should fail with nonexistent paymaster', async () => {
         const pm = createAddress()
-        await entryPoint.depositTo(pm, { value: ONE_ETH })
         const op = await fillSignAndPack({
           paymaster: pm,
           paymasterVerificationGasLimit: 3e6,
           callData: accountExecFromEntryPoint.data,
-          factory: simpleAccountFactory.address,
-          factoryData: getAccountFactoryData(account2Owner.address, simpleAccountFactory),
+          initCode: getAccountInitCode(account2Owner.address, simpleAccountFactory),
           verificationGasLimit: 3e6,
           callGasLimit: 1e6
         }, account2Owner, entryPoint)
-        await expect(entryPoint.handleOps([op], beneficiaryAddress)).to.revertedWith('')
+        await expect(simulateValidation(op, entryPoint.address)).to.revertedWith('"AA30 paymaster not deployed"')
       })
 
       it('should fail if paymaster has no deposit', async function () {
         const op = await fillSignAndPack({
-          paymaster: testPaymasterAcceptAll.address,
+          paymaster: paymaster.address,
           paymasterVerificationGasLimit: 3e6,
           callData: accountExecFromEntryPoint.data,
-          factory: simpleAccountFactory.address,
-          factoryData: getAccountFactoryData(account2Owner.address, simpleAccountFactory),
+          initCode: getAccountInitCode(account2Owner.address, simpleAccountFactory),
 
           verificationGasLimit: 3e6,
           callGasLimit: 1e6
         }, account2Owner, entryPoint)
+        const beneficiaryAddress = createAddress()
         await expect(entryPoint.handleOps([op], beneficiaryAddress)).to.revertedWith('"AA31 paymaster deposit too low"')
       })
 
@@ -1326,8 +1194,7 @@ describe('EntryPoint', function () {
           paymasterPostOpGasLimit: 1e5,
           paymasterVerificationGasLimit: 3e6,
           callData: accountExecFromEntryPoint.data,
-          factory: simpleAccountFactory.address,
-          factoryData: getAccountFactoryData(account3Owner.address, simpleAccountFactory),
+          initCode: getAccountInitCode(account3Owner.address, simpleAccountFactory),
 
           verificationGasLimit: 3e6,
           callGasLimit: 1e6
@@ -1351,8 +1218,7 @@ describe('EntryPoint', function () {
         const op = await fillSignAndPack({
           paymaster: errorPostOp.address,
           callData: accountExecFromEntryPoint.data,
-          factory: simpleAccountFactory.address,
-          factoryData: getAccountFactoryData(account3Owner.address, simpleAccountFactory),
+          initCode: getAccountInitCode(account3Owner.address, simpleAccountFactory),
 
           verificationGasLimit: 3e6,
           callGasLimit: 1e6
@@ -1363,108 +1229,31 @@ describe('EntryPoint', function () {
         expect(logs1[0].args.success).to.be.false
       })
 
-      async function testPaymasterActualGasCost (withPostOp: boolean): Promise<void> {
-        const paymaster = withPostOp ? testPaymasterWithPostOp : testPaymasterAcceptAll
+      it('paymaster should pay for tx', async function () {
         await paymaster.deposit({ value: ONE_ETH })
-        const unpackedOp: Partial<UserOperation> = {
-          maxFeePerGas: 1,
-          maxPriorityFeePerGas: 1,
-          callGasLimit: 5e5,
+        const op = await fillSignAndPack({
           paymaster: paymaster.address,
           paymasterVerificationGasLimit: 1e6,
-          callData: accountExecFromEntryPoint.data!,
-          factory: simpleAccountFactory.address,
-          factoryData: getAccountFactoryData(account2Owner.address, simpleAccountFactory),
-          paymasterPostOpGasLimit: withPostOp ? 1e4 : undefined
-        }
-        const op = await fillSignAndPack(unpackedOp, account2Owner, entryPoint)
+          callData: accountExecFromEntryPoint.data,
+          initCode: getAccountInitCode(account2Owner.address, simpleAccountFactory)
+        }, account2Owner, entryPoint)
         const beneficiaryAddress = createAddress()
 
-        // Take snapshot before
-        const snap = await ethers.provider.send('evm_snapshot', [])
-        // Check paymaster deposit before
-        const paymasterDepositBefore = await entryPoint.balanceOf(paymaster.address)
-        expect(paymasterDepositBefore).to.be.equal(ONE_ETH)
+        const rcpt = await entryPoint.handleOps([op], beneficiaryAddress).then(async t => t.wait())
 
-        // Send tx
-        await ethers.provider.send('hardhat_setNextBlockBaseFeePerGas', ['0x1'])
-        const rcpt1 = await entryPoint.handleOps([op], beneficiaryAddress).then(async t => t.wait())
-
-        // Check paymaster deposit after, calculate paymasterPaid
-        const { actualGasCost: actualGasCostFirstCall } = await calcGasUsage(rcpt1, entryPoint, beneficiaryAddress)
-        let paymasterDepositAfter = await entryPoint.balanceOf(paymaster.address)
-        let paymasterPaid = paymasterDepositBefore.sub(paymasterDepositAfter)
-        expect(paymasterPaid).to.eql(actualGasCostFirstCall)
-
-        // Revert to snapshot
-        await ethers.provider.send('evm_revert', [snap])
-        // Sanity check paymaster deposit
-        expect(paymasterDepositBefore).to.be.equal(await entryPoint.balanceOf(paymaster.address))
-
-        // Send modified tx with unusedGas
-        const unusedGas = BigNumber.from(1e7)
-        const opWithUnusedGas = await fillSignAndPack({
-          ...unpackedOp,
-          callGasLimit: tonumber(unpackedOp.callGasLimit) + unusedGas.toNumber(),
-          paymasterPostOpGasLimit: withPostOp ? tonumber(unpackedOp.paymasterPostOpGasLimit!) + unusedGas.toNumber() : undefined
-        }, account2Owner, entryPoint)
-
-        const maxFeePerGas = BigNumber.from(unpackAccountGasFees(opWithUnusedGas.gasFees as string).maxFeePerGas)
-        let unusedGasCostPenalty = unusedGas.mul(maxFeePerGas).mul(PENALTY_PERCENTAGE).div(100)
-
-        if (withPostOp) {
-          // Taking into account both execution and postOp
-          unusedGasCostPenalty = unusedGasCostPenalty.mul(2)
-        }
-
-        await ethers.provider.send('hardhat_setNextBlockBaseFeePerGas', ['0x1'])
-        const rcpt2 = await entryPoint.handleOps([opWithUnusedGas], beneficiaryAddress).then(async t => t.wait())
-
-        paymasterDepositAfter = await entryPoint.balanceOf(paymaster.address)
-        paymasterPaid = paymasterDepositBefore.sub(paymasterDepositAfter)
-        const expectedPaymasterPayment = actualGasCostFirstCall.add(unusedGasCostPenalty)
-        expect(paymasterPaid).to.be.closeTo(expectedPaymasterPayment, expectedPaymasterPayment.div(100).toNumber())
-
-        if (withPostOp) {
-          // Check that the paymaster sees the correct actualGasUsed value in the postOp
-          // @ts-ignore
-          const res = await paymaster.queryFilter(paymaster.filters.PostOpActualGasCost(), rcpt2.blockHash)
-          const actualGasCostWithoutPostOp = res[0].args.actualGasCost
-          const { actualGasCost: actualGasCostSecondCall } = await calcGasUsage(rcpt2, entryPoint, beneficiaryAddress)
-          expect(paymasterPaid).to.eql(actualGasCostSecondCall)
-          expect(paymasterPaid.sub((unusedGasCostPenalty.div(2)))).to.be.closeTo(actualGasCostWithoutPostOp,
-            actualGasCostWithoutPostOp.div(100))
-        }
-      }
-
-      describe('without postOp', () => {
-        it('paymaster should pay for tx including unused gas penalty', async function () {
-          const snap = await ethers.provider.send('evm_snapshot', [])
-          await testPaymasterActualGasCost(false)
-          await ethers.provider.send('evm_revert', [snap])
-        })
+        const { actualGasCost } = await calcGasUsage(rcpt, entryPoint, beneficiaryAddress)
+        const paymasterPaid = ONE_ETH.sub(await entryPoint.balanceOf(paymaster.address))
+        expect(paymasterPaid).to.eql(actualGasCost)
       })
-      describe('with postOp', () => {
-        it('paymaster should pay for tx including unused execution and postOp gas penalties', async function () {
-          if (process.env.COVERAGE != null) {
-            this.skip()
-          }
-          const snap = await ethers.provider.send('evm_snapshot', [])
-          await testPaymasterActualGasCost(true)
-          await ethers.provider.send('evm_revert', [snap])
-        })
-      })
-
       it('simulateValidation should return paymaster stake and delay', async () => {
-        await testPaymasterAcceptAll.deposit({ value: ONE_ETH })
+        await paymaster.deposit({ value: ONE_ETH })
         const anOwner = createAccountOwner()
 
         const op = await fillSignAndPack({
-          paymaster: testPaymasterAcceptAll.address,
+          paymaster: paymaster.address,
           paymasterVerificationGasLimit: 1e6,
           callData: accountExecFromEntryPoint.data,
-          factory: simpleAccountFactory.address,
-          factoryData: getAccountFactoryData(anOwner.address, simpleAccountFactory)
+          initCode: getAccountInitCode(anOwner.address, simpleAccountFactory)
         }, anOwner, entryPoint)
 
         const { paymasterInfo } = await simulateValidation(op, entryPoint.address)
@@ -1480,27 +1269,23 @@ describe('EntryPoint', function () {
 
     describe('Validation time-range', () => {
       const beneficiary = createAddress()
-      let testExpiryAccount: TestExpiryAccount
-      let testExpirePaymaster: TestExpirePaymaster
+      let account: TestExpiryAccount
       let now: number
       let sessionOwner: Wallet
       before('init account with session key', async () => {
         // create a test account. The primary owner is the global ethersSigner, so that we can easily add a temporaryOwner, below
-        testExpiryAccount = await new TestExpiryAccount__factory(ethersSigner).deploy(entryPoint.address)
-        testExpirePaymaster = await new TestExpirePaymaster__factory(ethersSigner).deploy(entryPoint.address)
-        await testExpirePaymaster.addStake(1, { value: paymasterStake })
-        await testExpirePaymaster.deposit({ value: parseEther('0.1') })
-        await testExpiryAccount.initialize(await ethersSigner.getAddress())
-        await ethersSigner.sendTransaction({ to: testExpiryAccount.address, value: parseEther('0.1') })
+        account = await new TestExpiryAccount__factory(ethersSigner).deploy(entryPoint.address)
+        await account.initialize(await ethersSigner.getAddress())
+        await ethersSigner.sendTransaction({ to: account.address, value: parseEther('0.1') })
         now = await ethers.provider.getBlock('latest').then(block => block.timestamp)
         sessionOwner = createAccountOwner()
-        await testExpiryAccount.addTemporaryOwner(sessionOwner.address, 100, now + 60)
+        await account.addTemporaryOwner(sessionOwner.address, 100, now + 60)
       })
 
       describe('validateUserOp time-range', function () {
         it('should accept non-expired owner', async () => {
           const userOp = await fillSignAndPack({
-            sender: testExpiryAccount.address
+            sender: account.address
           }, sessionOwner, entryPoint)
           const ret = await simulateValidation(userOp, entryPoint.address)
           const validationData = parseValidationData(ret.returnInfo.accountValidationData)
@@ -1510,33 +1295,35 @@ describe('EntryPoint', function () {
 
         it('should not reject expired owner', async () => {
           const expiredOwner = createAccountOwner()
-          await testExpiryAccount.addTemporaryOwner(expiredOwner.address, 123, now - 60)
+          await account.addTemporaryOwner(expiredOwner.address, 123, now - 60)
           const userOp = await fillSignAndPack({
-            sender: testExpiryAccount.address
+            sender: account.address
           }, expiredOwner, entryPoint)
           const ret = await simulateValidation(userOp, entryPoint.address)
+          console.log(ret.returnInfo.accountValidationData.toHexString())
           const validationData = parseValidationData(ret.returnInfo.accountValidationData)
+          console.log('validationdata=', validationData)
           expect(validationData.validUntil).eql(now - 60)
           expect(validationData.validAfter).to.eql(123)
         })
       })
 
       describe('validatePaymasterUserOp with deadline', function () {
-        let testExpirePaymaster: TestExpirePaymaster
+        let paymaster: TestExpirePaymaster
         let now: number
         before('init account with session key', async function () {
           this.timeout(20000)
-          testExpirePaymaster = await new TestExpirePaymaster__factory(ethersSigner).deploy(entryPoint.address)
-          await testExpirePaymaster.addStake(1, { value: paymasterStake })
-          await testExpirePaymaster.deposit({ value: parseEther('0.1') })
+          paymaster = await new TestExpirePaymaster__factory(ethersSigner).deploy(entryPoint.address)
+          await paymaster.addStake(1, { value: paymasterStake })
+          await paymaster.deposit({ value: parseEther('0.1') })
           now = await ethers.provider.getBlock('latest').then(block => block.timestamp)
         })
 
         it('should accept non-expired paymaster request', async () => {
           const timeRange = defaultAbiCoder.encode(['uint48', 'uint48'], [123, now + 60])
           const userOp = await fillSignAndPack({
-            sender: testExpiryAccount.address,
-            paymaster: testExpirePaymaster.address,
+            sender: account.address,
+            paymaster: paymaster.address,
             paymasterData: timeRange
           }, ethersSigner, entryPoint)
           const ret = await simulateValidation(userOp, entryPoint.address)
@@ -1548,8 +1335,8 @@ describe('EntryPoint', function () {
         it('should not reject expired paymaster request', async () => {
           const timeRange = defaultAbiCoder.encode(['uint48', 'uint48'], [321, now - 60])
           const userOp = await fillSignAndPack({
-            sender: testExpiryAccount.address,
-            paymaster: testExpirePaymaster.address,
+            sender: account.address,
+            paymaster: paymaster.address,
             paymasterData: timeRange
           }, ethersSigner, entryPoint)
           const ret = await simulateValidation(userOp, entryPoint.address)
@@ -1558,12 +1345,12 @@ describe('EntryPoint', function () {
           expect(validAfter).to.eql(321)
         })
       })
-      describe('handleOps should abort on invalid time-range or block-range', () => {
+      describe('handleOps should abort on time-range', () => {
         it('should revert on expired account', async () => {
           const expiredOwner = createAccountOwner()
-          await testExpiryAccount.addTemporaryOwner(expiredOwner.address, 1, 2)
+          await account.addTemporaryOwner(expiredOwner.address, 1, 2)
           const userOp = await fillSignAndPack({
-            sender: testExpiryAccount.address
+            sender: account.address
           }, expiredOwner, entryPoint)
           await expect(entryPoint.handleOps([userOp], beneficiary))
             .to.revertedWith('AA22 expired or not due')
@@ -1571,62 +1358,12 @@ describe('EntryPoint', function () {
 
         it('should revert on date owner', async () => {
           const futureOwner = createAccountOwner()
-          await testExpiryAccount.addTemporaryOwner(futureOwner.address, now + 100, now + 200)
+          await account.addTemporaryOwner(futureOwner.address, now + 100, now + 200)
           const userOp = await fillSignAndPack({
-            sender: testExpiryAccount.address
+            sender: account.address
           }, futureOwner, entryPoint)
           await expect(entryPoint.handleOps([userOp], beneficiary))
             .to.revertedWith('AA22 expired or not due')
-        })
-
-        it('should revert on expired account block range', async () => {
-          const expiredOwner = createAccountOwner()
-          await testExpiryAccount.addTemporaryOwner(expiredOwner.address, BigNumber.from(0x800000000001), BigNumber.from(0x800000000003))
-          const userOp = await fillSignAndPack({
-            sender: testExpiryAccount.address
-          }, expiredOwner, entryPoint)
-          await expect(entryPoint.handleOps([userOp], beneficiary))
-            .to.revertedWith('AA27 outside valid block range')
-        })
-
-        it('should accept account with valid block range', async () => {
-          const expiredOwner = createAccountOwner()
-          const blockNumber = await ethers.provider.getBlockNumber()
-          const validAfter = 0x800000000000 + blockNumber + 1
-          const validUntil = 0x800000000000 + blockNumber + 2
-          await testExpiryAccount.addTemporaryOwner(expiredOwner.address, validAfter, validUntil)
-          const userOp = await fillSignAndPack({
-            sender: testExpiryAccount.address
-          }, expiredOwner, entryPoint)
-          await entryPoint.handleOps([userOp], beneficiary)
-        })
-
-        it('should revert on expired paymaster block range', async () => {
-          const blockRange = defaultAbiCoder.encode(['uint48', 'uint48'], [0x800000000001, 0x800000000002])
-          const expiredOwner = createAccountOwner()
-          await testExpiryAccount.addTemporaryOwner(expiredOwner.address, 0, 0xffffffffffff)
-          const userOp = await fillSignAndPack({
-            sender: testExpiryAccount.address,
-            paymaster: testExpirePaymaster.address,
-            paymasterData: blockRange
-          }, expiredOwner, entryPoint)
-          await expect(entryPoint.handleOps([userOp], beneficiary))
-            .to.revertedWith('AA37 paymaster inval block range')
-        })
-
-        it('should accept paymaster with valid block range', async () => {
-          const expiredOwner = createAccountOwner()
-          await testExpiryAccount.addTemporaryOwner(expiredOwner.address, 0, 0xffffffffffff)
-          const blockNumber = await ethers.provider.getBlockNumber()
-          const validAfter = 0x800000000000 + blockNumber
-          const validUntil = 0x800000000000 + blockNumber + 1
-          const blockRange = defaultAbiCoder.encode(['uint48', 'uint48'], [validAfter, validUntil])
-          const userOp = await fillSignAndPack({
-            sender: testExpiryAccount.address,
-            paymaster: testExpirePaymaster.address,
-            paymasterData: blockRange
-          }, expiredOwner, entryPoint)
-          await entryPoint.handleOps([userOp], beneficiary)
         })
       })
     })

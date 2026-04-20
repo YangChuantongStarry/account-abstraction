@@ -1,8 +1,8 @@
 module.exports = {
   skipFiles: [
     "test",
-    "utils/Exec.sol",
-    "samples"
+    "samples/bls/lib",
+    "utils/Exec.sol"
   ],
   configureYulOptimizer: true,
 };

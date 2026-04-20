@@ -1,13 +1,11 @@
-// SPDX-License-Identifier: MIT
-pragma solidity ^0.8.28;
+// SPDX-License-Identifier: GPL-3.0
+pragma solidity ^0.8.23;
 
 /* solhint-disable avoid-low-level-calls */
 /* solhint-disable no-empty-blocks */
-/* solhint-disable no-inline-assembly */
 
 import "../interfaces/IAccount.sol";
 import "../interfaces/IEntryPoint.sol";
-import "../utils/Exec.sol";
 import "./UserOperationLib.sol";
 
 /**
@@ -17,15 +15,6 @@ import "./UserOperationLib.sol";
  */
 abstract contract BaseAccount is IAccount {
     using UserOperationLib for PackedUserOperation;
-
-    struct Call {
-        address target;
-        uint256 value;
-        bytes data;
-    }
-
-    error ExecuteError(uint256 index, bytes error);
-    error NotFromEntryPoint(address msgSender, address entity, address entryPoint);
 
     /**
      * Return the account nonce.
@@ -41,41 +30,6 @@ abstract contract BaseAccount is IAccount {
      * Subclass should return the current entryPoint used by this account.
      */
     function entryPoint() public view virtual returns (IEntryPoint);
-
-    /**
-     * execute a single call from the account.
-     */
-    function execute(address target, uint256 value, bytes calldata data) virtual external {
-        _requireForExecute();
-
-        bool ok = Exec.call(target, value, data, gasleft());
-        if (!ok) {
-            Exec.revertWithReturnData();
-        }
-    }
-
-    /**
-     * execute a batch of calls.
-     * revert on the first call that fails.
-     * If the batch reverts, and it contains more than a single call, then wrap the revert with ExecuteError,
-     *  to mark the failing call index.
-     */
-    function executeBatch(Call[] calldata calls) virtual external {
-        _requireForExecute();
-
-        uint256 callsLength = calls.length;
-        for (uint256 i = 0; i < callsLength; i++) {
-            Call calldata call = calls[i];
-            bool ok = Exec.call(call.target, call.value, call.data, gasleft());
-            if (!ok) {
-                if (callsLength == 1) {
-                    Exec.revertWithReturnData();
-                } else {
-                    revert ExecuteError(i, Exec.getReturnData(0));
-                }
-            }
-        }
-    }
 
     /// @inheritdoc IAccount
     function validateUserOp(
@@ -95,16 +49,8 @@ abstract contract BaseAccount is IAccount {
     function _requireFromEntryPoint() internal view virtual {
         require(
             msg.sender == address(entryPoint()),
-            NotFromEntryPoint(
-                msg.sender,
-                address(this),
-                address(entryPoint())
-            )
+            "account: not from EntryPoint"
         );
-    }
-
-    function _requireForExecute() internal view virtual {
-        _requireFromEntryPoint();
     }
 
     /**
@@ -115,7 +61,7 @@ abstract contract BaseAccount is IAccount {
      * @return validationData - Signature and time-range of this operation.
      *                          <20-byte> aggregatorOrSigFail - 0 for valid signature, 1 to mark signature failure,
      *                                    otherwise, an address of an aggregator contract.
-     *                          <6-byte> validUntil - Last timestamp this operation is valid at, or 0 for "indefinitely"
+     *                          <6-byte> validUntil - last timestamp this operation is valid. 0 for "indefinite"
      *                          <6-byte> validAfter - first timestamp this operation is valid
      *                          If the account doesn't use time-range, it is enough to return
      *                          SIG_VALIDATION_FAILED value (1) for signature failure.
@@ -156,11 +102,12 @@ abstract contract BaseAccount is IAccount {
      */
     function _payPrefund(uint256 missingAccountFunds) internal virtual {
         if (missingAccountFunds != 0) {
-            (bool success,) = payable(msg.sender).call{
-                    value: missingAccountFunds
-                }("");
+            (bool success, ) = payable(msg.sender).call{
+                value: missingAccountFunds,
+                gas: type(uint256).max
+            }("");
             (success);
-            // Ignore failure (its EntryPoint's job to verify, not account.)
+            //ignore failure (its EntryPoint's job to verify, not account.)
         }
     }
 }

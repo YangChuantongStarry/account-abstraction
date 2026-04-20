@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT
-pragma solidity ^0.8.28;
+// SPDX-License-Identifier: GPL-3.0
+pragma solidity >=0.7.5;
 
 interface INonceManager {
 
@@ -17,13 +17,11 @@ interface INonceManager {
 
     /**
      * Manually increment the nonce of the sender.
-     * This method is exposed just for completeness.
+     * This method is exposed just for completeness..
      * Account does NOT need to call it, neither during validation, nor elsewhere,
      * as the EntryPoint will update the nonce regardless.
      * Possible use-case is call it with various keys to "initialize" their nonces to one, so that future
      * UserOperations will not pay extra for the first transaction with a given key.
-     *
-     * @param key - the "nonce key" to increment the "nonce sequence" for.
      */
     function incrementNonce(uint192 key) external;
 }

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT
-pragma solidity ^0.8.28;
+// SPDX-License-Identifier: GPL-3.0-only
+pragma solidity >=0.7.5;
 
 /**
  * Manage deposits and stakes.
@@ -7,15 +7,6 @@ pragma solidity ^0.8.28;
  * Stake is value locked for at least "unstakeDelay" by the staked entity.
  */
 interface IStakeManager {
-    error InvalidUnstakeDelay(uint256 newUnstakeDelaySec, uint256 currentUnstakeDelaySec);
-    error InvalidStake(uint256 msgValue, uint256 currentStake);
-    error NotStaked(uint256 currentStake, uint256 unstakeDelaySec, bool staked);
-    error InsufficientDeposit(uint256 currentDeposit, uint256 withdrawAmount);
-    error StakeNotUnlocked(uint256 withdrawTime, uint256 blockTimestamp);
-    error WithdrawalNotDue(uint256 withdrawTime, uint256 blockTimestamp);
-    error StakeWithdrawalFailed(address account, address withdrawAddress, uint256 amount, bytes revertReason);
-    error DepositWithdrawalFailed(address account, address withdrawAddress, uint256 amount, bytes revertReason);
-
     event Deposited(address indexed account, uint256 totalDeposit);
 
     event Withdrawn(
@@ -91,9 +82,9 @@ interface IStakeManager {
     /**
      * Add to the account's stake - amount and delay
      * any pending unstake is first cancelled.
-     * @param unstakeDelaySec - The new lock duration before the deposit can be withdrawn.
+     * @param _unstakeDelaySec - The new lock duration before the deposit can be withdrawn.
      */
-    function addStake(uint32 unstakeDelaySec) external payable;
+    function addStake(uint32 _unstakeDelaySec) external payable;
 
     /**
      * Attempt to unlock the stake.

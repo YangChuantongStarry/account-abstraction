@@ -2,8 +2,8 @@
  ** Account-Abstraction (EIP-4337) singleton EntryPoint implementation.
  ** Only one instance required on each chain.
  **/
-// SPDX-License-Identifier: MIT
-pragma solidity ^0.8.28;
+// SPDX-License-Identifier: GPL-3.0
+pragma solidity >=0.7.5;
 
 /* solhint-disable avoid-low-level-calls */
 /* solhint-disable no-inline-assembly */
@@ -13,7 +13,6 @@ import "./PackedUserOperation.sol";
 import "./IStakeManager.sol";
 import "./IAggregator.sol";
 import "./INonceManager.sol";
-import "./ISenderCreator.sol";
 
 interface IEntryPoint is IStakeManager, INonceManager {
     /***
@@ -52,34 +51,11 @@ interface IEntryPoint is IStakeManager, INonceManager {
     );
 
     /**
-     * Account "sender" already exists and the 'initCode' was ignored.
-     * @param userOpHash    - The current userOp. UserOperationEvent will follow.
-     * @param sender        - The account that was supposed to be deployed.
-     * @param unusedFactory - The factory contract that was not used but was specified in the 'initCode'.
-     */
-    event IgnoredInitCode(
-        bytes32 indexed userOpHash,
-        address indexed sender,
-        address unusedFactory
-    );
-
-    /**
-     * Account "sender" is an EIP-7702 account that was initialized during this UserOperation.
-     * @param userOpHash    - The current userOp. UserOperationEvent will follow.
-     * @param sender        - The account that was supposed to be deployed.
-     */
-    event EIP7702AccountInitialized(
-        bytes32 indexed userOpHash,
-        address indexed sender,
-        address indexed delegate
-    );
-
-    /**
      * An event emitted if the UserOperation "callData" reverted with non-zero length.
      * @param userOpHash   - The request unique identifier.
      * @param sender       - The sender of this request.
      * @param nonce        - The nonce used in the request.
-     * @param revertReason - The return bytes from the reverted "callData" call.
+     * @param revertReason - The return bytes from the (reverted) call to "callData".
      */
     event UserOperationRevertReason(
         bytes32 indexed userOpHash,
@@ -93,7 +69,7 @@ interface IEntryPoint is IStakeManager, INonceManager {
      * @param userOpHash   - The request unique identifier.
      * @param sender       - The sender of this request.
      * @param nonce        - The nonce used in the request.
-     * @param revertReason - The return bytes from the reverted call to "postOp".
+     * @param revertReason - The return bytes from the (reverted) call to "callData".
      */
     event PostOpRevertReason(
         bytes32 indexed userOpHash,
@@ -115,7 +91,7 @@ interface IEntryPoint is IStakeManager, INonceManager {
     );
 
     /**
-     * An event emitted by handleOps() and handleAggregatedOps(), before starting the execution loop.
+     * An event emitted by handleOps(), before starting the execution loop.
      * Any event emitted before this event, is part of the validation.
      */
     event BeforeExecution();
@@ -127,32 +103,22 @@ interface IEntryPoint is IStakeManager, INonceManager {
     event SignatureAggregatorChanged(address indexed aggregator);
 
     /**
-     * A custom revert error of 'handleOps' and 'handleAggregatedOps', to identify the offending UserOperation.
-     * Should be caught in off-chain 'handleOps'/'handleAggregatedOps' simulation and should not happen on-chain.
-     *
+     * A custom revert error of handleOps, to identify the offending op.
+     * Should be caught in off-chain handleOps simulation and not happen on-chain.
      * Useful for mitigating DoS attempts against batchers or for troubleshooting of factory/account/paymaster reverts.
-     * NOTE: If 'simulateValidation' passes successfully, there should be no reason for 'handleOps' to revert as well.
-     *
-     * @param opIndex - Index into the array of ops to the failed one.
-     *                  When using 'simulateValidation', this value is always zero.
-     *
+     * NOTE: If simulateValidation passes successfully, there should be no reason for handleOps to fail on it.
+     * @param opIndex - Index into the array of ops to the failed one (in simulateValidation, this is always zero).
      * @param reason  - Revert reason. The string starts with a unique code "AAmn",
-     *                  where "m" is "1" for factory, "2" for account, "3" for paymaster, and "9" for other issues,
+     *                  where "m" is "1" for factory, "2" for account and "3" for paymaster issues,
      *                  so a failure can be attributed to the correct entity.
      */
     error FailedOp(uint256 opIndex, string reason);
 
-    error InvalidBeneficiary(address beneficiary);
-    error FailedSendToBeneficiary(address beneficiary, uint256 amount, bytes revertData);
-    error InternalFunction();
-    error InvalidPaymasterData(uint256 paymasterAndDataLength);
-    error InvalidPaymaster(address paymaster);
-
     /**
-     * A custom revert error of handleOps and handleAggregatedOps, to report a revert by account or paymaster.
-     * @param opIndex - Index of the failed UserOperation in the array of ops. In simulateValidation, this value is always zero.
-     * @param reason  - Revert reason. See the 'FailedOp(uint256,string)' error above.
-     * @param inner   - Revert data caught from the inner revert reason of an entity contract.
+     * A custom revert error of handleOps, to report a revert by account or paymaster.
+     * @param opIndex - Index into the array of ops to the failed one (in simulateValidation, this is always zero).
+     * @param reason  - Revert reason. see FailedOp(uint256,string), above
+     * @param inner   - data from inner cought revert reason
      * @dev note that inner is truncated to 2048 bytes
      */
     error FailedOpWithRevert(uint256 opIndex, string reason, bytes inner);
@@ -202,19 +168,13 @@ interface IEntryPoint is IStakeManager, INonceManager {
 
     /**
      * Generate a request Id - unique identifier for this request.
-     * The request ID is a hash over the content of the userOp (except the signature), entrypoint address, chainId and (optionally) 7702 delegate address
+     * The request ID is a hash over the content of the userOp (except the signature), the entrypoint and the chainid.
      * @param userOp - The user operation to generate the request ID for.
      * @return hash the hash of this UserOperation
      */
     function getUserOpHash(
         PackedUserOperation calldata userOp
     ) external view returns (bytes32);
-
-    /**
-     * Allows the AA-aware contracts to query the hash of the currently running UserOperation.
-     * @return hash - the hash of the currently running UserOperation, or 0 if none.
-     */
-    function getCurrentUserOpHash() external view returns (bytes32);
 
     /**
      * Gas and return values during simulation.
@@ -233,11 +193,18 @@ interface IEntryPoint is IStakeManager, INonceManager {
     }
 
     /**
+     * Returned aggregated signature info:
+     * The aggregator returned by the account, and its current stake.
+     */
+    struct AggregatorStakeInfo {
+        address aggregator;
+        StakeInfo stakeInfo;
+    }
+
+    /**
      * Get counterfactual sender address.
      * Calculate the sender contract address that will be generated by the initCode and salt in the UserOperation.
-     * This method always revert, and returns the address in SenderAddressResult error.
-     * @notice this method cannot be used for EIP-7702 derived contracts.
-     *
+     * This method always revert, and returns the address in SenderAddressResult error
      * @param initCode - The constructor code to be passed into the UserOperation.
      */
     function getSenderAddress(bytes memory initCode) external;
@@ -253,9 +220,4 @@ interface IEntryPoint is IStakeManager, INonceManager {
      * @param data data to pass to target in a delegatecall
      */
     function delegateAndRevert(address target, bytes calldata data) external;
-
-    /**
-     * @notice Retrieves the immutable SenderCreator contract which is responsible for deployment of sender contracts.
-     */
-    function senderCreator() external view returns (ISenderCreator);
 }

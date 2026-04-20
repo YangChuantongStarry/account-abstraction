@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0
-pragma solidity ^0.8.28;
+// SPDX-License-Identifier: GPL-3.0-only
+pragma solidity ^0.8.23;
 
 import "../core/BasePaymaster.sol";
 import "../core/Helpers.sol";
@@ -9,7 +9,7 @@ import "../core/Helpers.sol";
  */
 contract TestPaymasterAcceptAll is BasePaymaster {
 
-    constructor(IEntryPoint _entryPoint) BasePaymaster(_entryPoint, msg.sender) {
+    constructor(IEntryPoint _entryPoint) BasePaymaster(_entryPoint) {
         // to support "deterministic address" factory
         // solhint-disable avoid-tx-origin
         if (tx.origin != msg.sender) {

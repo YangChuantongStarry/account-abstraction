@@ -2,11 +2,18 @@ import '@nomiclabs/hardhat-waffle'
 import '@typechain/hardhat'
 import { HardhatUserConfig, task } from 'hardhat/config'
 import 'hardhat-deploy'
+import '@nomiclabs/hardhat-etherscan'
+
+import 'solidity-coverage'
 
 import * as fs from 'fs'
 
-const SALT = '0x7702864008ddeab30aa67b7adc3d2653bc8d162714b1fe8fe4582df814f3bf61'
+const SALT = '0x90d8084deab30c2a37c45e8d47f49f2f7965183cb6990a98943ef94940681de3'
 process.env.SALT = process.env.SALT ?? SALT
+
+/** Anvil / 本地链默认账户 #0，仅用于本地；主网请用环境变量覆盖 */
+const LOCAL_ANVIL_ACCOUNT_0 =
+  '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80'
 
 task('deploy', 'Deploy contracts')
   .addFlag('simpleAccountFactory', 'deploy sample factory (by default, enabled only on localhost)')
@@ -27,10 +34,9 @@ function getNetwork (name: string): { url: string, accounts: { mnemonic: string 
   // return getNetwork1(`wss://${name}.infura.io/ws/v3/${process.env.INFURA_ID}`)
 }
 
-const optimizedCompilerSettings = {
-  version: '0.8.28',
+const optimizedComilerSettings = {
+  version: '0.8.23',
   settings: {
-    evmVersion: 'cancun',
     optimizer: { enabled: true, runs: 1000000 },
     viaIR: true
   }
@@ -42,29 +48,49 @@ const optimizedCompilerSettings = {
 const config: HardhatUserConfig = {
   solidity: {
     compilers: [{
-      version: '0.8.28',
+      version: '0.8.23',
       settings: {
-        evmVersion: 'cancun',
-        viaIR: true,
         optimizer: { enabled: true, runs: 1000000 }
       }
     }],
     overrides: {
-      'contracts/core/EntryPoint.sol': optimizedCompilerSettings,
-      'contracts/core/EntryPointSimulations.sol': optimizedCompilerSettings,
-      'contracts/accounts/SimpleAccount.sol': optimizedCompilerSettings
+      'contracts/core/EntryPoint.sol': optimizedComilerSettings,
+      'contracts/samples/SimpleAccount.sol': optimizedComilerSettings
     }
   },
   networks: {
+    /** RPC http://127.0.0.1:8545、chainId 1337；私钥优先读 LOCAL_DEPLOYER_PRIVATE_KEY */
+    anvil1337: {
+      url: 'http://127.0.0.1:8545',
+      chainId: 1337,
+      accounts: [process.env.LOCAL_DEPLOYER_PRIVATE_KEY ?? LOCAL_ANVIL_ACCOUNT_0]
+    },
+    uptick9000: {
+      url: 'http://127.0.0.1:8545',
+      chainId: 9000,
+      accounts: [process.env.LOCAL_DEPLOYER_PRIVATE_KEY ?? LOCAL_ANVIL_ACCOUNT_0]
+    },
     dev: { url: 'http://localhost:8545' },
     // github action starts localgeth service, for gas calculations
     localgeth: { url: 'http://localgeth:8545' },
+    goerli: getNetwork('goerli'),
     sepolia: getNetwork('sepolia'),
     proxy: getNetwork1('http://localhost:8545')
   },
   mocha: {
     timeout: 10000
+  },
+  // @ts-ignore
+  etherscan: {
+    apiKey: process.env.ETHERSCAN_API_KEY
   }
+
+}
+
+// coverage chokes on the "compilers" settings
+if (process.env.COVERAGE != null) {
+  // @ts-ignore
+  config.solidity = config.solidity.compilers[0]
 }
 
 export default config

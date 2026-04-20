@@ -1,12 +1,52 @@
-// run a single op
-// "yarn run runop [--network ...]"
+/**
+ * runop：演示一条 ERC-4337 UserOperation 从准备到上链的完整路径。
+ *
+ * ---------------------------------------------------------------------------
+ * 一、AA 钱包（本仓库为 SimpleAccount）是如何「创建」的
+ * ---------------------------------------------------------------------------
+ * 1. 地址是**确定性**算出来的，不是先部署再随机得到地址：
+ *    owner（下面的 ethersSigner）+ SimpleAccountFactory + index（AA_INDEX）
+ *    共同决定合约地址，逻辑见 testutils.getAccountAddress / AASigner.syncAccount。
+ * 2. **首次**真正需要链上存在合约时，发生在第一次发送 UserOperation：
+ *    AASigner._createUserOperation 若发现链上尚无代码（phantom），会把
+ *    `initCode` 设为 factory.createAccount(owner, salt) 的编码；EntryPoint
+ *    在处理该 UserOp 时执行 initCode，完成 CREATE2 部署，之后同一地址不再带 initCode。
+ * 3. 本脚本在「能发 UserOp」之前还会：
+ *    - 向该地址转少量 ETH（链上余额，用于部分场景）
+ *    - 调用 entryPoint.depositTo(account) 把 ETH 存入 EntryPoint 的**账户存款**，
+ *      用于由 EntryPoint 代扣的 gas（与 EOA 直接付 gas 不同）。
+ *
+ * ---------------------------------------------------------------------------
+ * 二、「转账 / 调合约」在本脚本里对应什么
+ * ---------------------------------------------------------------------------
+ * - 对 AA 地址的 prefund：`ethersSigner.sendTransaction({ to: myAddress, value })`
+ *   这是普通转账，给**智能合约账户**充值链上 ETH。
+ * - 业务调用：`TestCounter__factory.connect(..., aasigner).justemit()`
+ *   这里 connect 的 signer 是 AASigner，因此**不是** EOA 直接发交易，
+ *   而是走 AASigner.sendTransaction → 组 UserOperation → sendUserOp
+ *   （本地为 EntryPoint.handleOps，远端为 eth_sendUserOperation）。
+ * - UserOp 的 callData 实际是 SimpleAccount.execute(to, value, data)，
+ *   即「账户合约代你执行」对 TestCounter 的调用（可带 value，即内部再转 ETH）。
+ *
+ * ---------------------------------------------------------------------------
+ * 三、「签名」发生在哪里、签的是什么
+ * ---------------------------------------------------------------------------
+ * - AA 账户合约**不**用 secp256k1 签「以太坊交易」；链上验证的是**UserOperation**。
+ * - 具体在 AASigner._createUserOperation 末尾：`fillAndSign(userOp, this.signer, entryPoint)`：
+ *    用底层 ethersSigner（owner EOA）对 UserOp 摘要签名；摘要依赖
+ *    getUserOpHash(userOp, entryPointAddress, chainId)（见 test/UserOp.ts）。
+ * - AASigner 故意不支持 signMessage / signTransaction，因为对外语义是「用 AA 发交易」，
+ *   签名都封装在 UserOp 流程里。
+ *
+ * 运行：`yarn run runop [--network ...]`，可选环境变量 AA_URL（Bundler JSON-RPC）、AA_INDEX。
+ */
 
 import hre, { ethers } from 'hardhat'
 import { objdump } from '../test/testutils'
 import { AASigner, localUserOpSender, rpcUserOpSender } from './AASigner'
 import { TestCounter__factory, EntryPoint__factory } from '../typechain'
 import '../test/aa.init'
-import { parseEther } from 'ethers/lib/utils'
+import { formatUnits, parseEther } from 'ethers/lib/utils'
 import { providers } from 'ethers'
 import { TransactionReceipt } from '@ethersproject/abstract-provider/src.ts/index';
 
@@ -19,11 +59,13 @@ import { TransactionReceipt } from '@ethersproject/abstract-provider/src.ts/inde
   if (aa_url == null && !process.env.FORCE_DEPLOY) {
     await hre.run('deploy')
     const chainId = await hre.getChainId()
-    if (chainId.match(/1337/) == null) {
+    const localLikeChainIds = new Set(['1337', '31337', '9000'])
+    if (!localLikeChainIds.has(chainId)) {
       console.log('chainid=', chainId)
       await hre.run('etherscan-verify')
     }
   }
+  // EntryPoint：4337 入口合约；SimpleAccountFactory：用于 CREATE2 部署账户；TestCounter：被调用的业务合约。
   const [entryPointAddress, testCounterAddress, accountFactoryAddress] = await Promise.all([
     hre.deployments.get('EntryPoint').then(d => d.address),
     hre.deployments.get('TestCounter').then(d => d.address),
@@ -32,11 +74,13 @@ import { TransactionReceipt } from '@ethersproject/abstract-provider/src.ts/inde
 
   console.log('entryPointAddress:', entryPointAddress, 'testCounterAddress:', testCounterAddress)
   const provider = ethers.provider
+  // 底层 EOA：仅作为 SimpleAccount 的 owner，用于对 UserOp 签名；真正对外「发交易」的是 AASigner。
   const ethersSigner = provider.getSigner(0)
   const prefundAccountAddress = await ethersSigner.getAddress()
   const prefundAccountBalance = await provider.getBalance(prefundAccountAddress)
   console.log('using prefund account address', prefundAccountAddress, 'with balance', prefundAccountBalance.toString())
 
+  // 如何把 UserOp 提交上链：远端走 Bundler 的 eth_sendUserOperation；本地则直接用 EOA 调 EntryPoint.handleOps（测试用）。
   let sendUserOp
 
   if (aa_url != null) {
@@ -49,21 +93,21 @@ import { TransactionReceipt } from '@ethersproject/abstract-provider/src.ts/inde
     }
   } else { sendUserOp = localUserOpSender(entryPointAddress, ethersSigner) }
 
-  // index is unique for an account (so same owner can have multiple accounts, with different index
+  // salt/index：同一 owner 可派生多个不同 AA 地址（factory 内 salt 通常包含 index）。
   const index = parseInt(process.env.AA_INDEX ?? '0')
   console.log('using account index (AA_INDEX)', index)
+  // 包装层：对外表现为 ethers Signer，对内把每笔 sendTransaction 转成 UserOperation 并由 sendUserOp 提交。
   const aasigner = new AASigner(ethersSigner, entryPointAddress, sendUserOp, accountFactoryAddress, index)
-  // connect to pre-deployed account
+  // 若账户已在链上部署，可改为 connectAccountAddress 固定地址，不再依赖 factory 推导。
   // await aasigner.connectAccountAddress(accountAddress)
   const myAddress = await aasigner.getAddress()
+  // 给 AA 合约地址转 ETH（链上 balance），与下面 EntryPoint 存款（deposit）是两条不同的资金池。
   if (await provider.getBalance(myAddress) < parseEther('0.01')) {
     console.log('prefund account')
     await ethersSigner.sendTransaction({ to: myAddress, value: parseEther('0.01') })
   }
 
-  // usually, an account will deposit for itself (that is, get created using eth, run "addDeposit" for itself
-  // and from there on will use deposit
-  // for testing,
+  // EntryPoint 上的 deposit：Bundler/EntryPoint 执行 UserOp 时从该余额扣 gas（本示例用 EOA 帮账户存）。
   const entryPoint = EntryPoint__factory.connect(entryPointAddress, ethersSigner)
   console.log('account address=', myAddress)
   let preDeposit = await entryPoint.balanceOf(myAddress)
@@ -75,11 +119,13 @@ import { TransactionReceipt } from '@ethersproject/abstract-provider/src.ts/inde
     preDeposit = await entryPoint.balanceOf(myAddress)
   }
 
+  // 关键：用 aasigner 连接合约 → justemit() 会触发 AASigner.sendTransaction → 组包 + fillAndSign(owner) + sendUserOp。
   const testCounter = TestCounter__factory.connect(testCounterAddress, aasigner)
 
   const prebalance = await provider.getBalance(myAddress)
   console.log('balance=', prebalance.div(1e9).toString(), 'deposit=', preDeposit.div(1e9).toString())
   console.log('estimate direct call', { gasUsed: await testCounter.connect(ethersSigner).estimateGas.justemit().then(t => t.toNumber()) })
+  // ret.hash 此处为 userOpHash（见 AASigner.userEventResponse），不是传统 tx hash；上链后 rcpt.transactionHash 才是 bundle 交易哈希。
   const ret = await testCounter.justemit()
   console.log('waiting for mine, hash (reqId)=', ret.hash)
   const rcpt = await ret.wait()
@@ -89,7 +135,7 @@ import { TransactionReceipt } from '@ethersproject/abstract-provider/src.ts/inde
   }
   const gasPaid = prebalance.sub(await provider.getBalance(myAddress))
   const depositPaid = preDeposit.sub(await entryPoint.balanceOf(myAddress))
-  console.log('paid (from balance)=', gasPaid.toNumber() / 1e9, 'paid (from deposit)', depositPaid.div(1e9).toString(), 'gasUsed=', rcpt.gasUsed)
+  console.log('paid (from balance)=', formatUnits(gasPaid, 'gwei'), 'paid (from deposit)', depositPaid.div(1e9).toString(), 'gasUsed=', rcpt.gasUsed)
   const logs = await entryPoint.queryFilter('*' as any, rcpt.blockNumber)
   console.log(logs.map((e: any) => ({ ev: e.event, ...objdump(e.args!) })))
   console.log('1st run gas used:', await evInfo(rcpt))

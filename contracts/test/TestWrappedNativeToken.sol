@@ -1,7 +1,5 @@
-// SPDX-License-Identifier:GPL-3.0
-pragma solidity ^0.8.28;
-
-/* solhint-disable gas-custom-errors */
+// SPDX-License-Identifier:MIT
+pragma solidity ^0.8.23;
 
 import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 

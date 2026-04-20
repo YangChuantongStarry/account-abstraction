@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0
-pragma solidity ^0.8.28;
+// SPDX-License-Identifier: GPL-3.0-only
+pragma solidity ^0.8.23;
 
 import "../core/BasePaymaster.sol";
 import "../core/UserOperationLib.sol";
@@ -10,7 +10,7 @@ import "../core/Helpers.sol";
  */
 contract TestExpirePaymaster is BasePaymaster {
     // solhint-disable no-empty-blocks
-    constructor(IEntryPoint _entryPoint) BasePaymaster(_entryPoint, msg.sender)
+    constructor(IEntryPoint _entryPoint) BasePaymaster(_entryPoint)
     {}
 
     function _validatePaymasterUserOp(PackedUserOperation calldata userOp, bytes32 userOpHash, uint256 maxCost)

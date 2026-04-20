@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0
-pragma solidity ^0.8.28;
+// SPDX-License-Identifier: GPL-3.0-only
+pragma solidity ^0.8.23;
 
 import "../core/BasePaymaster.sol";
 
@@ -19,7 +19,7 @@ contract TestPaymasterRevertCustomError is BasePaymaster {
     RevertType private revertType;
 
     // solhint-disable no-empty-blocks
-    constructor(IEntryPoint _entryPoint) BasePaymaster(_entryPoint, msg.sender)
+    constructor(IEntryPoint _entryPoint) BasePaymaster(_entryPoint)
     {}
 
     function _validatePaymasterUserOp(PackedUserOperation calldata userOp, bytes32, uint256)
@@ -35,7 +35,6 @@ contract TestPaymasterRevertCustomError is BasePaymaster {
 
     function _postOp(PostOpMode, bytes calldata, uint256, uint256) internal view override {
         if (revertType == RevertType.customError){
-            // solhint-disable-next-line gas-small-strings
             revert CustomError("this is a long revert reason string we are looking for");
         }
         else if (revertType == RevertType.entryPointError){

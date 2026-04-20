@@ -5,7 +5,7 @@ import { Deferrable, resolveProperties } from '@ethersproject/properties'
 import { BaseProvider, Provider, TransactionRequest } from '@ethersproject/providers'
 import { BigNumber, Bytes, ethers, Event, Signer } from 'ethers'
 import { clearInterval } from 'timers'
-import { decodeRevertReason, getAccountAddress, getAccountFactoryData } from '../test/testutils'
+import { decodeRevertReason, getAccountAddress, getAccountInitCode } from '../test/testutils'
 import { fillAndSign, getUserOpHash, packUserOp } from '../test/UserOp'
 import { PackedUserOperation, UserOperation } from '../test/UserOperation'
 import {
@@ -33,8 +33,7 @@ export function rpcUserOpSender (provider: ethers.providers.JsonRpcProvider, ent
     if (debug) {
       console.log('sending eth_sendUserOperation', {
         ...userOp,
-        facotry: (userOp.factory ?? '').length,
-        facotryData: (userOp.factoryData ?? '').length,
+        initCode: (userOp.initCode ?? '').length,
         callData: (userOp.callData ?? '').length
       }, entryPointAddress)
     }
@@ -119,7 +118,7 @@ let sending = false
 // after that much time with no new TX, send whatever you can.
 const IDLE_TIME = 5000
 
-// when reaching this threshold, don't wait anymore and send a bundle
+// when reaching this theshold, don't wait anymore and send a bundle
 const BUNDLE_SIZE_IMMEDIATE = 3
 
 async function sendQueuedUserOps (queueSender: QueueSendUserOp, entryPoint: EntryPoint): Promise<void> {
@@ -170,8 +169,7 @@ export function localUserOpSender (entryPointAddress: string, signer: Signer, be
     if (debug) {
       console.log('sending', {
         ...userOp,
-        factory: userOp.factory,
-        factoryData: (userOp.factoryData != null && userOp.factoryData.length <= 2) ? userOp.factoryData : `<len=${userOp.factoryData?.length}>`
+        initCode: userOp.initCode.length <= 2 ? userOp.initCode : `<len=${userOp.initCode.length}>`
       })
     }
     const gasLimit = BigNumber.from(userOp.preVerificationGas).add(userOp.verificationGasLimit).add(userOp.callGasLimit)
@@ -375,11 +373,9 @@ export class AASigner extends Signer {
     const tx: TransactionRequest = await resolveProperties(transaction)
     await this.syncAccount()
 
-    let factory: string | undefined
-    let factoryData: BytesLike | undefined
+    let initCode: BytesLike | undefined
     if (this._isPhantom) {
-      factory = this.accountFactory.address
-      factoryData = getAccountFactoryData(await this.signer.getAddress(), this.accountFactory)
+      initCode = getAccountInitCode(await this.signer.getAddress(), this.accountFactory)
     }
     const execFromEntryPoint = await this._account!.populateTransaction.execute(tx.to!, tx.value ?? 0, tx.data!)
 
@@ -392,9 +388,8 @@ export class AASigner extends Signer {
     }
     const userOp = await fillAndSign({
       sender: this._account!.address,
-      factory,
-      factoryData,
-      nonce: factoryData == null ? tx.nonce : this.index,
+      initCode,
+      nonce: initCode == null ? tx.nonce : this.index,
       callData: execFromEntryPoint.data!,
       callGasLimit: tx.gasLimit,
       maxPriorityFeePerGas,
